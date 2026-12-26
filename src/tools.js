@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
-const { spawn } = require('child_process');
+const { spawnSync } = require('child_process');
 const crypto = require('crypto');
 const core = require('./core');
 
@@ -248,21 +248,20 @@ async function downloadUpdate(update, dest, fetchImpl = fetch) {
 // Windows verrouille un exe tant qu'il tourne. Un petit assistant attend donc sa fermeture,
 // met le nouveau à la place d'un seul coup, puis rouvre le launcher si on le demande.
 // Les chemins passent par l'environnement : aucun caractère spécial ne peut casser la commande.
-const SWAP = `
-$e = $env:ORION_EXE; $n = $env:ORION_NOUVEAU; $a = "$e.ancien"
-for ($i = 0; $i -lt 120; $i++) {
-  try { [IO.File]::Replace($n, $e, $a); break } catch { Start-Sleep -Milliseconds 500 }
-}
-Remove-Item -LiteralPath $a -Force -ErrorAction SilentlyContinue
-if ($env:ORION_ROUVRIR -eq '1') { $env:ORION_ROUVRIR = $null; Start-Process -FilePath $e }`;
+const SWAP = [
+  "$e = $env:ORION_EXE; $n = $env:ORION_NOUVEAU; $a = $e + '.ancien'",
+  'for ($i = 0; $i -lt 240; $i++) { try { [IO.File]::Replace($n, $e, $a); break } catch { $_ | Out-File ($env:TEMP + \'\\orion-maj.log\'); Start-Sleep -Milliseconds 500 } }',
+  'Remove-Item -LiteralPath $a -Force -ErrorAction SilentlyContinue',
+  "if ($env:ORION_ROUVRIR -eq '1') { Start-Process -FilePath $e }"
+].join('; ');
 function swapWhenClosed(exe, fresh, reopen) {
   // Sans les variables de l'exe portable, le nouveau croirait être déjà déballé.
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('PORTABLE_')));
   Object.assign(env, { ORION_EXE: exe, ORION_NOUVEAU: fresh, ORION_ROUVRIR: reopen ? '1' : '0' });
-  const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const p = spawn(shell, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', SWAP], { cwd: path.dirname(exe), env, stdio: 'ignore', detached: true, windowsHide: true });
-  p.on('error', () => {});
-  p.unref();
+  const system = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  // PowerShell lancé en « detached » s'arrête aussitôt, et un enfant direct meurt avec nous : « start » le rend indépendant.
+  spawnSync(path.join(system, 'cmd.exe'), ['/d', '/c', `start "" /b "${path.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe')}" -NoProfile -NonInteractive -Command "${SWAP}"`],
+    { cwd: path.dirname(exe), env, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, timeout: 10000 });
 }
 
 /* ---------- Discord ---------- */

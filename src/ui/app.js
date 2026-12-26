@@ -3,6 +3,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const call = window.orion.call;
 
 let state, page = 'play', serverId = null, configId = null, characterId = null, launching = false;
+let importing = false;
 let services = null, cleanSize = null, gallery = null;
 const charts = new Map(); // serveur -> relevés d'affluence
 
@@ -47,7 +48,14 @@ const confirmDialog = (title, text, yes, fn) => openDialog(`
 const size = b => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' Go' : b >= 1e6 ? Math.round(b / 1e6) + ' Mo' : Math.max(1, Math.round(b / 1e3)) + ' Ko';
 const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
 const playtime = s => s < 60 ? '' : s < 3600 ? `${Math.floor(s / 60)} min de jeu` : `${Math.floor(s / 3600)} h ${String(Math.floor(s / 60) % 60).padStart(2, '0')} de jeu`;
-const configSummary = c => `${c.mods.length ? plural(c.mods.length, 'mod') : 'Aucun mod'}, ${c.reshade ? 'ReShade activé' : 'sans ReShade'}`;
+const bundle = c => state.packs.find(p => p.id === c?.pack);
+const enbOf = c => bundle(c)?.enb || state.reshade?.enb[0];
+const reshadeOf = c => bundle(c)?.reshade || (state.reshade?.installed ? state.reshade : null);
+const presetsOf = c => [...new Set([...(bundle(c)?.presets || []), ...(state.reshade?.presets || [])])];
+const configSummary = c => {
+  const b = bundle(c), n = c.mods.length + (b?.textures.length || 0);
+  return [c.enb && enbOf(c) && 'ENB', c.reshade && 'ReShade', n && plural(n, 'mod'), b?.citizen && 'visuels du jeu'].filter(Boolean).join(', ') || 'Rien d\'ajouté';
+};
 const presetName = p => p.split('/').pop().replace(/\.(ini|txt)$/i, '');
 const byId = (list, id) => state[list].find(x => x.id === id);
 const sortedServers = () => [...state.servers].sort((a, b) => b.favorite - a.favorite || b.lastPlayed - a.lastPlayed || a.name.localeCompare(b.name));
@@ -98,12 +106,20 @@ function updateBar() {
 
 const missingRoot = () => state.rootOk ? '' : `<div class="alert"><p>FiveM est introuvable sur ce PC. Indique le dossier qui contient FiveM.exe.</p><button class="btn" data-do="pickRoot">Choisir le dossier</button></div>`;
 
-function reshadeAlert() {
-  const r = state.reshade;
-  if (!r?.installed) return '';
-  if (r.crashyVersion) return `<div class="alert"><p>Ta version de ReShade (5.9.0) est bloquée par FiveM car elle fait planter le jeu. Installe une version plus récente.</p></div>`;
-  if (!r.needsAck) return '';
-  return `<div class="alert"><p>FiveM bloque ReShade ${esc(r.version)} par défaut, car les versions 5 et plus peuvent faire planter le jeu. Tu peux l'autoriser à tes risques.</p><button class="btn" data-do="allowReshade">Autoriser ReShade</button></div>`;
+function reshadeAlert(c) {
+  const version = reshadeOf(c)?.version, major = parseInt(version, 10);
+  if (!c?.reshade || !version) return '';
+  if (/^5\.9\.0/.test(version)) return `<div class="alert"><p>Cette version de ReShade (5.9.0) est bloquée par FiveM car elle fait planter le jeu. Installe une version plus récente.</p></div>`;
+  if (!(major >= 5) || state.reshade?.acked) return '';
+  return `<div class="alert"><p>FiveM bloque ReShade ${esc(version)} par défaut, car les versions 5 et plus peuvent faire planter le jeu. Tu peux l'autoriser à tes risques.</p><button class="btn" data-do="allowReshade">Autoriser ReShade</button></div>`;
+}
+function enbAlert(c) {
+  const b = bundle(c), e = enbOf(c);
+  if (!c?.enb) return '';
+  if (b?.enbMissing && !e) return `<div class="alert"><p>Ce pack contient les réglages ENB, mais pas ENB lui-même. Télécharge-le sur enbdev.com, puis mets d3d11.dll et d3dcompiler_46e.dll dans le dossier plugins de FiveM.</p><div class="row"><button class="btn" data-do="enbSite">Ouvrir enbdev.com</button><button class="btn quiet" data-do="folder" data-id="plugins">Dossier plugins</button></div></div>`;
+  if (e?.blocked) return `<div class="alert"><p>FiveM refuse cette version d'ENB${e.version ? ` (${esc(e.version)})` : ''}. Il faut la 0.3.8.7 ou plus récente, sauf celles de 2019.</p></div>`;
+  const clash = e && c.reshade && !b?.reshade && state.reshade?.dlls.some(d => d.name.toLowerCase() === 'd3d11.dll');
+  return clash ? `<div class="alert"><p>ENB et ReShade utilisent tous les deux d3d11.dll : un seul des deux marchera. Orion peut renommer celui de ReShade en dxgi.dll.</p><button class="btn" data-do="separateReshade">Les faire marcher ensemble</button></div>` : '';
 }
 
 function playPage() {
@@ -114,7 +130,7 @@ function playPage() {
     return `<button class="item" data-do="server" data-id="${s.id}" data-key="s${s.id}" ${s.id === serverId ? 'aria-current="true"' : ''}>
       <span class="name"><i class="star${st?.online ? ' on' : ''}"></i>${esc(s.name)}${s.favorite ? '<svg class="fav" viewBox="0 0 16 16" role="img" aria-label="Favori"><path d="M8 1l2.1 4.6 4.9.6-3.6 3.4.9 5L8 12.2 3.7 14.6l.9-5L1 6.2l4.9-.6z"/></svg>' : ''}</span>
       <span class="count">${st?.online ? `${st.players}/${st.max}` : ''}</span>
-      <span class="sub">${st?.friends.length ? `<b class="friend">${esc(st.friends.join(', '))}</b>` : esc([p?.name, byId('configs', s.configId)?.name].filter(Boolean).join(', ') || 'Pseudo et mods inchangés')}</span></button>`;
+      <span class="sub">${st?.friends.length ? `<b class="friend">${esc(st.friends.join(', '))}</b>` : esc([p?.name, byId('configs', s.configId)?.name].filter(Boolean).join(', ') || 'Pseudo et pack inchangés')}</span></button>`;
   };
   const folders = [...new Set(servers.map(s => s.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const loose = servers.filter(s => !s.folder).map(item).join('');
@@ -141,15 +157,15 @@ function rebootLine(s) {
 
 function pureAlert(s, c) {
   const pure = statusOf(s)?.pure;
-  if (!pure || !c?.mods.length) return '';
+  if (!pure || !c || !(c.mods.length || c.pack)) return '';
   return `<div class="alert"><p>${pure >= 2
-    ? 'Ce serveur interdit les mods : FiveM ne chargera aucun de tes fichiers .rpf et .asi ici.'
-    : 'Ce serveur limite les mods : FiveM ne chargera qu\'une partie de tes fichiers ici.'}</p></div>`;
+    ? 'Ce serveur interdit les fichiers modifiés : tes textures, plugins et visuels peuvent être ignorés ou te bloquer à la connexion.'
+    : 'Ce serveur limite les fichiers modifiés : une partie de ton pack peut être ignorée ou te bloquer à la connexion.'}</p></div>`;
 }
 
 function serverDetail() {
   const s = byId('servers', serverId);
-  if (!s) return `<section class="detail"><div class="empty">${missingRoot()}<h1>Aucun serveur enregistré</h1><p class="muted">Ajoute ton premier serveur avec son lien cfx.re ou son IP. Tu choisiras ensuite le pseudo et les mods à utiliser dessus.</p><button class="btn primary" data-do="editServer">Ajouter un serveur</button></div></section>`;
+  if (!s) return `<section class="detail"><div class="empty">${missingRoot()}<h1>Aucun serveur enregistré</h1><p class="muted">Ajoute ton premier serveur avec son lien cfx.re ou son IP. Tu choisiras ensuite le pseudo et le pack graphique à utiliser dessus.</p><button class="btn primary" data-do="editServer">Ajouter un serveur</button></div></section>`;
   const p = byId('pseudos', s.pseudoId), c = byId('configs', s.configId);
   const playing = state.playing === s.id;
   const choice = (id, name, sub) => `<button class="choice" data-do="useConfig" data-id="${id || ''}" data-key="c${id || ''}" aria-pressed="${(s.configId || '') === (id || '')}"><b>${esc(name)}</b><span>${esc(sub)}</span></button>`;
@@ -172,46 +188,50 @@ function serverDetail() {
         ${state.pseudos.map(x => `<option value="${x.id}" ${x.id === s.pseudoId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
         <option value="+">Nouveau pseudo…</option>
       </select></div>
-    <div><h2>Config sur ce serveur</h2><div class="choices">
+    <div><h2>Pack graphique</h2><div class="choices">
       ${state.configs.map(x => choice(x.id, x.name, configSummary(x))).join('')}
       ${choice('', 'Ne rien changer', 'Garde les fichiers en place')}</div></div>
-    ${pureAlert(s, c)}${c?.reshade ? reshadeAlert() : ''}
-    <div><h2>Graphismes</h2><div class="choices"><select class="field" data-change="gfx" data-key="gfx" aria-label="Profil graphique">
+    ${pureAlert(s, c)}${enbAlert(c)}${reshadeAlert(c)}
+    <div><h2>Réglages du jeu</h2><div class="choices"><select class="field" data-change="gfx" data-key="gfx" aria-label="Profil graphique">
       ${options([['', 'Mes réglages du jeu'], ['fps', 'FPS : le plus fluide'], ['equilibre', 'Équilibré'], ['beau', 'Beau : tout au maximum']], s.gfx)}</select></div>
       ${s.gfx && !state.gfxReady ? '<p class="warn">Lance FiveM une première fois : le profil s\'appliquera au lancement suivant.</p>' : ''}</div>
     <div><h2>Affluence sur 24 h</h2><div id="chart" data-id="${s.id}"></div></div>
     ${s.note ? `<div><h2>Notes</h2><p class="note">${esc(s.note)}</p></div>` : ''}
   </div>
-  <div class="go"><p class="muted">${playing ? 'Partie en cours' : esc([c ? configSummary(c) : 'Mods inchangés', c?.reshade && c.preset ? `preset ${presetName(c.preset)}` : '', s.gfx && `graphismes ${GFX_NAMES[s.gfx]}`, playtime(s.seconds)].filter(Boolean).join(', '))}</p>
+  <div class="go"><p class="muted">${playing ? 'Partie en cours' : esc([c ? configSummary(c) : 'Fichiers inchangés', c?.reshade && c.preset ? `preset ${presetName(c.preset)}` : '', s.gfx && `graphismes ${GFX_NAMES[s.gfx]}`, playtime(s.seconds)].filter(Boolean).join(', '))}</p>
     <button class="btn primary" data-do="play" data-key="play" ${launching || !state.rootOk ? 'disabled' : ''}>${launching ? 'Préparation…' : 'Jouer'}</button></div></section>`;
 }
 
 function configsPage() {
   if (!byId('configs', configId)) configId = state.configs[0]?.id || null;
-  const c = byId('configs', configId), r = state.reshade;
+  const c = byId('configs', configId), off = state.rootOk && !importing ? '' : 'disabled';
   const rail = state.configs.map(x => `<button class="item" data-do="config" data-id="${x.id}" data-key="k${x.id}" ${x.id === configId ? 'aria-current="true"' : ''}><span class="name">${esc(x.name)}</span><span class="sub">${esc(configSummary(x))}</span></button>`).join('');
-  const aside = `<aside class="rail">${rail}<button class="btn" data-do="newConfig">Nouvelle config</button></aside>`;
-  if (!c) return `${aside}<section class="detail"><div class="empty">${missingRoot()}<h1>Aucune config</h1><p class="muted">Une config retient quels mods activer et si ReShade est allumé.</p></div></section>`;
+  const aside = `<aside class="rail">${rail}<button class="btn" data-do="importPack" data-id="folder" ${off}>${importing ? 'Import en cours…' : 'Importer un dossier'}</button><button class="btn" data-do="importPack" data-id="archive" ${off}>Importer une archive</button><button class="btn quiet" data-do="newConfig">Pack vide</button></aside>`;
+  if (!c) return `${aside}<section class="detail"><div class="empty">${missingRoot()}<h1>Aucun pack</h1><p class="muted">Glisse ici le dossier ou l'archive d'un pack graphique FiveM. Orion range l'ENB, ReShade, les textures et les visuels au bon endroit.</p></div></section>`;
+  const b = bundle(c), enb = enbOf(c), rs = reshadeOf(c), presets = presetsOf(c);
   const on = new Set(c.mods.map(m => m.toLowerCase()));
   const gone = c.mods.filter(id => !state.mods.some(m => m.id.toLowerCase() === id.toLowerCase()));
   const rows = state.mods.map(m => `<tr><td><input type="checkbox" class="switch" data-change="toggleMod" data-id="${esc(m.id)}" data-key="m${esc(m.id)}" aria-label="${esc(m.name)}" ${on.has(m.id.toLowerCase()) ? 'checked' : ''}></td>
-    <td class="file">${esc(m.name)}</td><td class="muted">${m.kind === 'mods' ? 'Mod' : 'Plugin'}</td><td class="num">${size(m.size)}</td>
+    <td class="file">${esc(m.name)}</td><td class="muted">${m.kind === 'mods' ? 'Texture ou mod' : 'Plugin'}</td><td class="num">${size(m.size)}</td>
     <td><button class="btn quiet" data-do="trashMod" data-id="${esc(m.id)}">Supprimer</button></td></tr>`).join('');
   const used = state.servers.filter(s => s.configId === c.id).map(s => s.name);
   return `${aside}<section class="detail"><div class="scroll">
     ${missingRoot()}
-    <div><input type="text" class="title-input" data-change="renameConfig" data-key="cname" aria-label="Nom de la config" maxlength="40" value="${esc(c.name)}">
-      <p class="muted">${used.length ? `Utilisée sur ${esc(used.join(', '))}` : 'Utilisée sur aucun serveur pour le moment'}</p></div>
-    <div><h2>ReShade</h2>${r?.installed ? `
-      <div class="row choices"><label class="line"><input type="checkbox" class="switch" data-change="toggleReshade" data-key="rs" ${c.reshade ? 'checked' : ''}>Activer ReShade ${esc(r.version || '')}</label>
+    <div><input type="text" class="title-input" data-change="renameConfig" data-key="cname" aria-label="Nom du pack" maxlength="40" value="${esc(c.name)}">
+      <p class="muted">${used.length ? `Utilisé sur ${esc(used.join(', '))}` : 'Utilisé sur aucun serveur pour le moment'}</p></div>
+    ${c.pack && !b ? '<div class="alert"><p>Les fichiers de ce pack ont disparu du disque. Importe-le à nouveau.</p></div>' : ''}
+    ${b ? `<div><h2>Contenu du pack</h2><p class="muted">${esc([b.enb && `ENB ${b.enb.version}`, b.reshade && `ReShade ${b.reshade.version}`, b.presets.length && plural(b.presets.length, 'preset'), b.textures.length && `textures et mods : ${b.textures.join(', ')}`, b.citizen && `${plural(b.citizen, 'fichier')} de visuels (dossier citizen)`].filter(Boolean).join('. ') || `${b.files} fichiers`)}. ${size(b.size)}.</p></div>` : ''}
+    <div class="switches"><h2>ENB et ReShade</h2>
+      ${enb ? `<label class="line"><input type="checkbox" class="switch" data-change="toggleEnb" data-key="enb" ${c.enb ? 'checked' : ''}>Activer ENB ${esc(enb.version)}</label>` : ''}
+      ${rs ? `<div class="row"><label class="line"><input type="checkbox" class="switch" data-change="toggleReshade" data-key="rs" ${c.reshade ? 'checked' : ''}>Activer ReShade ${esc(rs.version || '')}</label>
       ${c.reshade ? `<select class="field" data-change="preset" data-key="preset" aria-label="Preset ReShade"><option value="">Garder le dernier preset utilisé</option>
-        ${[...new Set([...r.presets, ...(c.preset ? [c.preset] : [])])].map(p => `<option value="${esc(p)}" ${p === c.preset ? 'selected' : ''}>${esc(presetName(p))}${r.presets.includes(p) ? '' : ' (introuvable)'}</option>`).join('')}</select><button class="btn" data-do="gallery">Galerie des presets</button>` : ''}</div>`
-      : `<p class="muted">ReShade n'est pas installé dans FiveM. Mets sa DLL (dxgi.dll ou d3d11.dll) et tes presets dans le dossier plugins, puis reviens ici.</p><div class="choices"><button class="btn" data-do="folder" data-id="plugins">Ouvrir le dossier plugins</button></div>`}</div>
-    ${c.reshade ? reshadeAlert() : ''}
-    <div><div class="row spread"><h2>Mods</h2><button class="btn" data-do="importMods" ${state.rootOk ? '' : 'disabled'}>Ajouter des mods</button></div>
-      ${rows ? `<table>${rows}</table>` : '<p class="muted">Aucun mod pour l\'instant. Glisse des fichiers .rpf ou .asi dans cette fenêtre.</p>'}
+        ${[...new Set([...presets, ...(c.preset ? [c.preset] : [])])].map(p => `<option value="${esc(p)}" ${p === c.preset ? 'selected' : ''}>${esc(presetName(p))}${presets.includes(p) ? '' : ' (introuvable)'}</option>`).join('')}</select><button class="btn" data-do="gallery">Galerie des presets</button>` : ''}</div>` : ''}
+      ${enb || rs ? '' : '<p class="muted">Ni ENB ni ReShade ici. Importe un pack qui en contient, ou installe-les dans le dossier plugins de FiveM.</p><div><button class="btn" data-do="folder" data-id="plugins">Ouvrir le dossier plugins</button></div>'}</div>
+    ${enbAlert(c)}${reshadeAlert(c)}
+    <div><div class="row spread"><h2>Textures et mods ajoutés à la main</h2><button class="btn" data-do="importMods" ${state.rootOk ? '' : 'disabled'}>Ajouter des fichiers</button></div>
+      ${rows ? `<table>${rows}</table>` : '<p class="muted">Aucun fichier. Glisse des .rpf ou .asi seuls dans cette fenêtre pour les ajouter à ce pack.</p>'}
       ${gone.length ? `<p class="warn">Introuvables sur le disque : ${esc(gone.map(g => g.split('/').pop()).join(', '))}</p>` : ''}</div>
-  </div><div class="go"><div class="row"><button class="btn quiet" data-do="copyConfig">Dupliquer</button><button class="btn quiet" data-do="removeConfig">Supprimer la config</button></div>
+  </div><div class="go"><div class="row"><button class="btn quiet" data-do="copyConfig">Dupliquer</button><button class="btn quiet" data-do="removeConfig">Supprimer le pack</button></div>
     <button class="btn" data-do="applyConfig" ${state.rootOk ? '' : 'disabled'}>Appliquer sans jouer</button></div></section>`;
 }
 
@@ -261,14 +281,14 @@ function huntPanel() {
   const h = state.hunt;
   if (!h) {
     const ready = state.configs.filter(c => c.mods.length);
-    if (!ready.length || !state.servers.length) return '<p class="muted">Il faut au moins une config avec des mods et un serveur enregistré.</p>';
+    if (!ready.length || !state.servers.length) return '<p class="muted">Il faut au moins un pack avec des fichiers ajoutés à la main et un serveur enregistré.</p>';
     return `<p class="muted">Orion lance le jeu avec une moitié des mods, puis la moitié de la moitié, jusqu'à trouver le fautif. Compte 4 à 6 lancements pour 20 mods.</p>
-      <div class="row choices"><select class="field" id="huntConfig" aria-label="Config à tester">${options(ready.map(c => [c.id, `${c.name} (${plural(c.mods.length, 'mod')})`]))}</select>
+      <div class="row choices"><select class="field" id="huntConfig" aria-label="Pack à tester">${options(ready.map(c => [c.id, `${c.name} (${plural(c.mods.length, 'mod')})`]))}</select>
       <select class="field" id="huntServer" aria-label="Serveur pour les tests">${options(sortedServers().map(s => [s.id, s.name]))}</select><button class="btn" data-do="huntStart">Commencer</button></div>`;
   }
   const st = h.state, name = m => m.split('/').pop();
   if (st.done?.innocent) return `<p><b>Tes mods ne sont pas en cause.</b> Le jeu plante aussi sans eux. Vide le cache, essaie sans ReShade, ou préviens l'équipe du serveur.</p><div class="choices"><button class="btn" data-do="huntStop">Terminer</button></div>`;
-  if (st.done) return `<p><b>Le fautif est sûrement ${esc(name(st.done.mod))}.</b> Retire-le de la config, puis joue normalement pour confirmer.</p><div class="choices"><button class="btn primary" data-do="huntRemove">Retirer ce mod</button><button class="btn quiet" data-do="huntStop">Le garder</button></div>`;
+  if (st.done) return `<p><b>Le fautif est sûrement ${esc(name(st.done.mod))}.</b> Retire-le du pack, puis joue normalement pour confirmer.</p><div class="choices"><button class="btn primary" data-do="huntRemove">Retirer ce mod</button><button class="btn quiet" data-do="huntStop">Le garder</button></div>`;
   return `<p><b>Test ${st.step + 1} : ${st.step ? `${plural(st.testing.length, 'mod')} sur ${st.suspects.length} suspects` : 'sans aucun mod'}</b></p>
     ${st.testing.length ? `<p class="muted">${esc(st.testing.map(name).join(', '))}</p>` : ''}
     <p class="muted">Lance le test et joue assez longtemps pour que le crash ait le temps d'arriver, puis réponds.</p>
@@ -291,9 +311,9 @@ function repairPage() {
 }
 
 function galleryPage() {
-  const presets = state.reshade?.presets || [];
+  const presets = presetsOf(byId('configs', configId));
   return `<div class="stack wide"><div><h1>Galerie des presets</h1><p class="muted">Compare chaque preset avec et sans effets, pour choisir sans relancer le jeu.</p>
-    <div class="choices"><button class="btn" data-do="backConfigs">Retour à la config</button><button class="btn quiet" data-do="beforeAfter">Faire doubler les captures par ReShade</button></div></div>
+    <div class="choices"><button class="btn" data-do="backConfigs">Retour au pack</button><button class="btn quiet" data-do="beforeAfter">Faire doubler les captures par ReShade</button></div></div>
     ${presets.length ? '' : '<p class="muted">Aucun preset trouvé dans le dossier plugins.</p>'}
     <div class="gallery">${presets.map((p, i) => {
       const g = gallery?.[p], full = g?.avant && g?.apres;
@@ -322,7 +342,7 @@ function settingsPage() {
     <div><h2>Mises à jour</h2><p class="muted">Tu utilises Orion ${esc(state.version)}.${state.updatesOn ? '' : ' Les mises à jour ne sont pas encore reliées à un site.'}</p>
       <div class="switches">${toggle('autoUpdate', 'Installer les mises à jour toutes seules, en quittant')}</div>
       <div class="choices"><button class="btn" data-do="checkUpdate" ${state.updatesOn ? '' : 'disabled'}>Chercher une mise à jour</button></div></div>
-    <div><h2>Sauvegarde</h2><p class="muted">Contient tes serveurs, pseudos, personnages et configs. Les fichiers des mods ne sont pas inclus.</p>
+    <div><h2>Sauvegarde</h2><p class="muted">Contient tes serveurs, pseudos, personnages et packs. Les fichiers des packs ne sont pas inclus.</p>
       <div class="choices"><button class="btn" data-do="exportData">Exporter</button><button class="btn" data-do="importData">Importer</button></div></div></div>`;
 }
 
@@ -389,7 +409,7 @@ async function play(id, force, hunt) {
   launching = true; render();
   try {
     const r = await call('launch', id, { force, hunt });
-    if (r.running) confirmDialog('FiveM est déjà ouvert', 'Il faut le fermer pour changer de mods et de pseudo.', 'Fermer et jouer', () => { play(id, true, hunt); });
+    if (r.running) confirmDialog('FiveM est déjà ouvert', 'Il faut le fermer pour changer de pack et de pseudo.', 'Fermer et jouer', () => { play(id, true, hunt); });
     else { r.warnings.forEach(w => toast(w, true)); window.planet?.launch(); toast('Décollage ! FiveM démarre'); }
   } catch (e) { toast(e.message, true); }
   launching = false;
@@ -433,6 +453,25 @@ function serverDialog(s) {
   if (s) $('#del').onclick = () => { $('#dialog').close(); confirmDialog(`Supprimer ${s.name} ?`, 'Son temps de jeu et ses notes seront perdus.', 'Supprimer', () => call('remove', 'servers', s.id)); };
 }
 
+const REFUSED = {
+  solo: 'prévu pour GTA V solo', programme: 'programme ou script, jamais installé par sécurité',
+  citizen: 'fichier interne de FiveM', inconnu: 'type de fichier inconnu'
+};
+async function importPack(sources) {
+  if (!sources || importing) return;
+  importing = true; page = 'configs'; render();
+  try {
+    const r = await call('importPack', sources);
+    configId = r.configId;
+    toast('Pack importé. Choisis-le sur un serveur pour jouer avec.');
+    if (r.refused.length) {
+      const by = Object.entries(REFUSED).map(([k, t]) => [t, r.refused.filter(x => x.reason === k)]).filter(x => x[1].length);
+      openDialog(`<h2>Fichiers laissés de côté</h2><p class="muted">Le reste du pack est importé.</p>${by.map(([t, l]) => `<p><b>${esc(plural(l.length, 'fichier'))} : ${esc(t)}</b><br><span class="muted">${esc(l.slice(0, 5).map(x => x.name.split('/').pop()).join(', '))}${l.length > 5 ? '…' : ''}</span></p>`).join('')}
+        <div class="row foot"><button class="btn primary">Compris</button></div>`, async () => {});
+    }
+  } finally { importing = false; }
+}
+
 async function importFiles(files) {
   const c = byId('configs', configId) || state.configs[0];
   const r = await call('importMods', files);
@@ -448,7 +487,7 @@ function shareDialog() {
     <div class="row foot"><button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn primary">Continuer</button></div>`, async f => {
     const code = f.get('code'), d = await call('readShare', code);
     setTimeout(() => confirmDialog(`Ajouter ${d.server.name} ?`,
-      [`Adresse : ${d.server.address}.`, d.config && `La config « ${d.config.name} » sera ajoutée (${configSummary(d.config)}).`, d.missing.length && `Mods à installer toi-même : ${d.missing.join(', ')}.`].filter(Boolean).join(' '),
+      [`Adresse : ${d.server.address}.`, d.config && `Le pack « ${d.config.name} » sera ajouté (${configSummary(d.config)}).`, d.missing.length && `À installer toi-même : ${d.missing.join(', ')}.`].filter(Boolean).join(' '),
       'Ajouter', async () => { serverId = await call('addShare', code); page = 'play'; }));
   });
 }
@@ -492,8 +531,8 @@ const actions = {
   shortcut: () => run(async () => { await call('shortcut', serverId); toast('Raccourci ajouté sur le Bureau'); }),
   gallery: () => { page = 'gallery'; loadGallery(); },
   backConfigs: () => { page = 'configs'; render(); },
-  pickShots: i => run(async () => { if (await call('pickShots', state.reshade.presets[i])) gallery = await call('gallery'); }),
-  swapShots: i => run(async () => { await call('swapShots', state.reshade.presets[i]); gallery = await call('gallery'); }),
+  pickShots: i => run(async () => { if (await call('pickShots', presetsOf(byId('configs', configId))[i])) gallery = await call('gallery'); }),
+  swapShots: i => run(async () => { await call('swapShots', presetsOf(byId('configs', configId))[i]); gallery = await call('gallery'); }),
   beforeAfter: () => run(async () => { await call('beforeAfter'); toast('C\'est réglé : chaque capture ReShade sera faite sans et avec les effets.'); }),
   huntStart: () => { const c = $('#huntConfig').value, s = $('#huntServer').value; hunt(() => call('huntStart', c, s)); },
   huntPlay: () => play(state.hunt.serverId, false, true),
@@ -515,12 +554,15 @@ const actions = {
   favorite: () => saveServer({ favorite: !byId('servers', serverId).favorite }),
   discord: () => call('openLink', byId('servers', serverId).discord),
   useConfig: id => saveServer({ configId: id || null }),
-  newConfig: () => run(async () => { configId = await call('put', 'configs', { name: 'Nouvelle config', mods: [], reshade: false }); }),
+  newConfig: () => run(async () => { configId = await call('put', 'configs', { name: 'Nouveau pack', mods: [], reshade: false, enb: true }); }),
   copyConfig: () => run(async () => { const c = byId('configs', configId); configId = await call('put', 'configs', { ...c, id: undefined, name: `${c.name} (copie)` }); }),
-  removeConfig: () => { const c = byId('configs', configId); confirmDialog(`Supprimer ${c.name} ?`, 'Les fichiers des mods restent sur ton PC.', 'Supprimer', () => call('remove', 'configs', c.id)); },
+  removeConfig: () => { const c = byId('configs', configId); confirmDialog(`Supprimer ${c.name} ?`, c.pack ? 'Les fichiers du pack partent à la corbeille et FiveM retrouve ses fichiers d\'origine.' : 'Les fichiers ajoutés à la main restent sur ton PC.', 'Supprimer', () => call('removeConfig', c.id)); },
   applyConfig: () => run(async () => { await call('applyConfig', configId); toast(`${byId('configs', configId).name} est en place`); }),
+  importPack: kind => run(async () => importPack(await call('pickPack', kind))),
+  separateReshade: () => run(async () => { await call('separateReshade'); toast('ReShade utilise maintenant dxgi.dll'); }),
+  enbSite: () => call('openLink', 'http://enbdev.com/download_mod_gta5.htm'),
   importMods: () => run(() => importFiles()),
-  trashMod: id => confirmDialog(`Supprimer ${id.split('/').pop()} ?`, 'Le fichier part à la corbeille et sort de toutes tes configs.', 'Supprimer', () => call('trashMod', id)),
+  trashMod: id => confirmDialog(`Supprimer ${id.split('/').pop()} ?`, 'Le fichier part à la corbeille et sort de tous tes packs.', 'Supprimer', () => call('trashMod', id)),
   editPseudo: id => pseudoDialog(byId('pseudos', id)),
   removePseudo: id => confirmDialog(`Supprimer ${byId('pseudos', id).name} ?`, 'Les serveurs qui l\'utilisent garderont le pseudo de FiveM.', 'Supprimer', () => call('remove', 'pseudos', id)),
   pickRoot: () => run(() => call('pickRoot')),
@@ -528,7 +570,7 @@ const actions = {
   allowReshade: () => run(async () => { await call('allowReshade'); toast('ReShade est autorisé'); }),
   closeFiveM: () => confirmDialog('Fermer FiveM ?', 'Le jeu se coupe tout de suite, même en pleine partie.', 'Fermer FiveM', async () => { await call('closeFiveM'); toast('FiveM est fermé'); }),
   exportData: () => run(async () => { if (await call('exportData')) toast('Sauvegarde exportée'); }),
-  importData: () => confirmDialog('Importer une sauvegarde ?', 'Elle remplace tes serveurs, pseudos et configs actuels.', 'Choisir le fichier', async () => { if (await call('importData')) toast('Sauvegarde importée'); })
+  importData: () => confirmDialog('Importer une sauvegarde ?', 'Elle remplace tes serveurs, pseudos et packs actuels.', 'Choisir le fichier', async () => { if (await call('importData')) toast('Sauvegarde importée'); })
 };
 const changes = {
   usePseudo: el => el.value === '+' ? (render(), pseudoDialog(null, id => call('put', 'servers', { ...byId('servers', serverId), pseudoId: id }))) : saveServer({ pseudoId: el.value || null }),
@@ -536,6 +578,7 @@ const changes = {
     const c = byId('configs', configId), rest = c.mods.filter(m => m.toLowerCase() !== el.dataset.id.toLowerCase());
     saveConfig({ mods: el.checked ? [...rest, el.dataset.id] : rest });
   },
+  toggleEnb: el => saveConfig({ enb: el.checked }),
   toggleReshade: el => saveConfig({ reshade: el.checked }),
   preset: el => saveConfig({ preset: el.value || null }),
   renameConfig: el => saveConfig({ name: el.value.trim() || 'Sans nom' }),
@@ -560,7 +603,8 @@ document.addEventListener('drop', e => {
   e.preventDefault();
   $('#page').classList.remove('dropping');
   const files = [...e.dataTransfer.files].map(window.orion.pathOf).filter(Boolean);
-  if (files.length) { page = 'configs'; run(() => importFiles(files)); }
+  // Des .rpf ou .asi seuls s'ajoutent au pack ouvert. Tout le reste est un pack à trier.
+  if (files.length) { page = 'configs'; run(() => (files.every(f => /\.(rpf|asi)$/i.test(f)) ? importFiles(files) : importPack(files))); }
 });
 window.addEventListener('focus', () => { if (state && !$('#dialog').open && !document.activeElement?.matches('select,input,textarea')) refresh(); });
 window.planet?.onSelect(id => actions.server(id));

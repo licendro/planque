@@ -4,6 +4,7 @@ const path = require('path');
 
 const GRAPHICS_DLLS = ['d3d8.dll', 'd3d9.dll', 'd3d10.dll', 'd3d10_1.dll', 'd3d11.dll', 'dxgi.dll'];
 const MOD_EXT = { '.rpf': 'mods', '.asi': 'plugins' };
+const PACKS = 'Orion-packs';
 const PARKING = 'Orion-reserve'; // à côté de FiveM.app : même disque, donc déplacements instantanés
 
 const exists = p => fs.existsSync(p);
@@ -35,6 +36,11 @@ function adoptOldParking(root) {
   if (exists(old) && !exists(now)) fs.renameSync(old, now);
 }
 
+// Les fichiers posés par un pack graphique appartiennent au pack : ils ne comptent pas comme installés à la main.
+function ownedByPack(root) {
+  try { return new Set(JSON.parse(fs.readFileSync(path.join(root, PACKS, 'actif.json'), 'utf8')).files.map(f => f.to.toLowerCase())); } catch { return new Set(); }
+}
+
 /* ---------- DLL graphiques ---------- */
 
 // Lit nom de produit + version dans les ressources de la DLL, comme FiveM le fait.
@@ -45,12 +51,20 @@ function inspectDll(file) {
   const near = key < 0 ? '' : buf.subarray(key, key + 120).toString('utf16le');
   const product = near.includes('ReShade') ? 'ReShade' : near.includes('ENBSeries') ? 'ENBSeries' : 'Autre';
   const sig = buf.indexOf(Buffer.from([0xbd, 0x04, 0xef, 0xfe]));
-  let version = null;
+  let version = null, build = 0;
   if (sig >= 0 && sig + 24 <= buf.length) {
     const ms = buf.readUInt32LE(sig + 16), ls = buf.readUInt32LE(sig + 20);
     version = [ms >>> 16, ms & 0xffff, ls >>> 16];
+    build = ls & 0xffff;
   }
-  return { product, version };
+  return { product, version, build, from2019: buf.includes(u16('2019, Boris')) };
+}
+
+// Mêmes refus que FiveM : ENB avant la 0.3.8.7, et les versions de 2019.
+function enbBlocked({ version, build, from2019 }) {
+  if (!version || from2019) return true;
+  const [a, b, c] = version;
+  return !a && (b < 3 || (b === 3 && (c < 8 || (c === 8 && build < 7))));
 }
 
 /* ---------- INI ---------- */
@@ -125,12 +139,13 @@ const citizenIni = root => path.join(root, 'FiveM.app', 'CitizenFX.ini');
 
 function reshadeState(root) {
   const plugins = activeDir(root, 'plugins');
-  const dlls = [];
+  const dlls = [], enb = [], owned = ownedByPack(root);
   for (const [dir, active] of [[plugins, true], [parkedDir(root, 'plugins'), false]]) {
     for (const name of listFiles(dir)) {
-      if (!GRAPHICS_DLLS.includes(name.toLowerCase())) continue;
+      if (!GRAPHICS_DLLS.includes(name.toLowerCase()) || (active && owned.has(`plugins/${name.toLowerCase()}`))) continue;
       const info = inspectDll(path.join(dir, name));
       if (info.product === 'ReShade') dlls.push({ name, active, version: info.version });
+      if (info.product === 'ENBSeries') enb.push({ name, active, version: info.version?.join('.') || '', blocked: enbBlocked(info) });
     }
   }
   const version = dlls[0]?.version || null;
@@ -139,12 +154,12 @@ function reshadeState(root) {
   return {
     installed: dlls.length > 0,
     active: dlls.some(d => d.active),
-    dlls,
+    dlls, enb, acked,
     version: version && version.join('.'),
     crashyVersion: !!version && version[0] === 5 && version[1] === 9 && version[2] === 0,
     needsAck: !!version && version[0] >= 5 && !acked,
     hasIni: exists(path.join(plugins, 'ReShade.ini')),
-    presets: listPresets(plugins)
+    presets: listPresets(plugins).filter(p => !owned.has(`plugins/${p.toLowerCase()}`))
   };
 }
 
@@ -181,6 +196,15 @@ function setPreset(root, preset) {
   safeWrite(ini, setIni(text, 'GENERAL', 'PresetPath', path.join(plugins, ...preset.split('/'))), encoding);
 }
 
+// ReShade et ENB veulent souvent tous les deux d3d11.dll. ReShade marche aussi en dxgi.dll, ENB non.
+function separateReshade(root) {
+  const plugins = activeDir(root, 'plugins');
+  for (const dir of [plugins, parkedDir(root, 'plugins')]) {
+    const file = path.join(dir, 'd3d11.dll'), to = path.join(dir, 'dxgi.dll');
+    if (exists(file) && !exists(to) && inspectDll(file).product === 'ReShade') fs.renameSync(file, to);
+  }
+}
+
 // ReShade enregistre alors chaque capture en double, sans et avec les effets.
 function enableBeforeShot(root) {
   const ini = path.join(activeDir(root, 'plugins'), 'ReShade.ini');
@@ -192,12 +216,13 @@ function enableBeforeShot(root) {
 /* ---------- Mods ---------- */
 
 function listMods(root) {
-  const seen = new Map();
+  const seen = new Map(), owned = ownedByPack(root);
   for (const [ext, kind] of Object.entries(MOD_EXT)) {
     for (const [dir, active] of [[activeDir(root, kind), true], [parkedDir(root, kind), false]]) {
       for (const name of listFiles(dir)) {
         if (path.extname(name).toLowerCase() !== ext) continue;
         const id = `${kind}/${name}`;
+        if (active && owned.has(id.toLowerCase())) continue;
         if (seen.has(id.toLowerCase())) continue; // la version active gagne
         seen.set(id.toLowerCase(), { id, name, kind, active, size: fs.statSync(path.join(dir, name)).size });
       }
@@ -238,6 +263,13 @@ function applyConfig(root, config) {
   for (const d of rs.dlls) {
     if (config.reshade && !d.active && activeNames.has(d.name.toLowerCase())) continue;
     plan('plugins', d.name, d.active, !!config.reshade);
+  }
+
+  const enbNames = new Set(rs.enb.filter(d => d.active).map(d => d.name.toLowerCase()));
+  for (const d of rs.enb) {
+    const want = config.enb !== false;
+    if (want && !d.active && enbNames.has(d.name.toLowerCase())) continue;
+    plan('plugins', d.name, d.active, want);
   }
 
   const done = [];
@@ -381,6 +413,7 @@ async function clearCache(root) {
 }
 
 module.exports = {
+  PACKS, GRAPHICS_DLLS, enbBlocked, separateReshade,
   PARKING, adoptOldParking, resolveRoot, detectRoot, activeDir, parkedDir, inspectDll, getIni, setIni, hashString, reshadeAck,
   reshadeState, acknowledgeReshade, setPreset, enableBeforeShot, listMods, applyConfig, importMods, modPath, cleanName,
   safeWrite, setNickname, parseAddress, connectUrl, serverStatus, cacheSize, clearCache, citizenIni

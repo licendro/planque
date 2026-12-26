@@ -99,3 +99,16 @@ test('discord : poignée de main puis activité', async () => {
   d.clear(); srv.close();
   assert.equal(await new t.Discord(() => sock + 'non').show('1', {}), false);
 });
+
+test('mise à jour : un exe en cours d\'exécution est remplacé après sa fermeture', { skip: process.platform !== 'win32' }, async () => {
+  const d = tmp(), exe = path.join(d, 'Orion é (1).exe'), ping = path.join(process.env.SystemRoot, 'System32', 'ping.exe');
+  fs.copyFileSync(ping, exe);
+  fs.writeFileSync(exe + '.nouveau', Buffer.concat([fs.readFileSync(ping), Buffer.from('NOUVEAU')]));
+  const size = fs.statSync(exe + '.nouveau').size, wait = ms => new Promise(r => setTimeout(r, ms));
+  require('child_process').spawn(exe, ['-n', '6', '127.0.0.1'], { stdio: 'ignore' });
+  t.swapWhenClosed(exe, exe + '.nouveau', false);
+  await wait(2000); assert.notEqual(fs.statSync(exe).size, size, 'encore verrouillé');
+  for (let i = 0; i < 40 && fs.existsSync(exe + '.nouveau'); i++) await wait(500);
+  const log = path.join(os.tmpdir(), 'orion-maj.log');
+  assert.equal(fs.statSync(exe).size, size, fs.existsSync(log) ? fs.readFileSync(log, 'utf16le') : 'assistant jamais démarré');
+});

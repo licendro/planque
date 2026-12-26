@@ -6,6 +6,7 @@ const path = require('path');
 const os = require('os');
 const core = require('./core');
 const tools = require('./tools');
+const packs = require('./packs');
 const config = require('./config.json');
 
 const POLL_MS = 15000;
@@ -35,7 +36,7 @@ function normalize(d) {
   const configs = arr(d.configs).map(c => ({
     id: str(c.id) || id(), name: str(c.name, 40) || 'Sans nom',
     mods: Array.isArray(c.mods) ? c.mods.filter(m => typeof m === 'string') : [],
-    reshade: !!c.reshade, preset: str(c.preset) || null
+    reshade: !!c.reshade, enb: c.enb !== false, pack: /^[0-9a-f]{12}$/.test(c.pack || '') ? c.pack : null, preset: str(c.preset) || null
   }));
   const pseudos = arr(d.pseudos).map(p => ({ id: str(p.id) || id(), name: core.cleanName(p.name), note: str(p.note, 80) })).filter(p => p.name);
   const has = (list, v) => (list.some(x => x.id === v) ? v : null);
@@ -101,8 +102,8 @@ function seedConfigs() {
   if (!data.root || data.configs.length) return;
   const rs = core.reshadeState(data.root);
   data.configs = [
-    { id: id(), name: 'Ma config actuelle', mods: core.listMods(data.root).filter(m => m.active).map(m => m.id), reshade: rs.active, preset: null },
-    { id: id(), name: 'Sans mods', mods: [], reshade: false, preset: null }
+    { id: id(), name: 'Mon installation actuelle', mods: core.listMods(data.root).filter(m => m.active).map(m => m.id), reshade: rs.active, preset: null },
+    { id: id(), name: 'FiveM d\'origine', mods: [], reshade: false, enb: false, preset: null }
   ];
   save();
 }
@@ -125,6 +126,7 @@ function snapshot() {
   return {
     ...data, rootOk: ok,
     mods: ok ? core.listMods(data.root) : [],
+    packs: ok ? packs.listPacks(data.root) : [],
     reshade: ok ? core.reshadeState(data.root) : null,
     playing: session?.serverId || null,
     statuses: publicStatuses(),
@@ -310,7 +312,7 @@ async function launch(serverId, { force = false, retries = 0, hunt = false } = {
     if (!data.hunt) throw new Error('Aucune recherche en cours.');
     setup = { ...data.configs.find(c => c.id === data.hunt.configId), mods: data.hunt.state.testing };
   }
-  const result = setup ? core.applyConfig(root, setup) : { moved: 0, missing: [] };
+  const result = setup ? packs.applyConfig(root, setup) : { moved: 0, missing: [] };
   const pseudo = data.pseudos.find(p => p.id === server.pseudoId);
   if (pseudo) core.setNickname(pseudo.name);
   const warnings = applyGraphics(server);
@@ -461,7 +463,7 @@ const api = {
     // Ni pseudo, ni notes, ni programme : seulement ce qui sert à rejoindre.
     const code = tools.encodeShare({
       server: { name: s.name, address: s.address, discord: s.discord, reboots: s.reboots, gfx: s.gfx, universe: s.universe },
-      config: c && { name: c.name, mods: c.mods, reshade: c.reshade, preset: c.preset }
+      config: c && { name: c.name, mods: c.mods, reshade: c.reshade, enb: c.enb, preset: c.preset, packName: c.pack ? c.name : undefined }
     });
     clipboard.writeText(`${s.name}\n${s.address}\nCode à coller dans Orion :\n${code}`);
   },
@@ -469,7 +471,7 @@ const api = {
     const d = tools.decodeShare(text), have = new Set(core.resolveRoot(data.root) ? core.listMods(data.root).map(m => m.id.toLowerCase()) : []);
     const [server] = normalize({ servers: [{ ...d.server, id: 'x', companion: '' }] }).servers;
     const cfg = d.config && normalize({ configs: [d.config] }).configs[0];
-    return { server, config: cfg, missing: cfg ? cfg.mods.filter(m => !have.has(m.toLowerCase())).map(m => m.split('/').pop()) : [] };
+    return { server, config: cfg, missing: cfg ? [typeof d.config.packName === 'string' && `le pack ${d.config.packName.slice(0, 40)}`, ...cfg.mods.filter(m => !have.has(m.toLowerCase())).map(m => m.split('/').pop())].filter(Boolean) : [] };
   },
   addShare(text) {
     const { server, config: cfg } = api.readShare(text);
@@ -511,7 +513,7 @@ const api = {
   },
   huntStart(configId, serverId) {
     const c = data.configs.find(x => x.id === configId);
-    if (!c?.mods.length) throw new Error('Cette config n\'a aucun mod à tester.');
+    if (!c?.mods.length) throw new Error('Ce pack n\'a aucun mod à tester.');
     if (!data.servers.some(s => s.id === serverId)) throw new Error('Choisis un serveur pour les tests.');
     data.hunt = { configId, serverId, state: tools.huntStart(c.mods) };
     save();
@@ -569,8 +571,8 @@ const api = {
   async applyConfig(configId) {
     await mustBeClosed();
     const config = data.configs.find(c => c.id === configId);
-    if (!config) throw new Error('Cette config n\'existe plus.');
-    return core.applyConfig(needRoot(), config);
+    if (!config) throw new Error('Ce pack n\'existe plus.');
+    return packs.applyConfig(needRoot(), config);
   },
   async pickRoot() {
     const r = await dialog.showOpenDialog(win, { title: 'Dossier qui contient FiveM.exe', properties: ['openDirectory'] });
@@ -583,6 +585,36 @@ const api = {
     save();
     return true;
   },
+  async pickPack(kind) {
+    needRoot();
+    const r = await dialog.showOpenDialog(win, kind === 'folder'
+      ? { title: 'Choisis le dossier du pack', properties: ['openDirectory'] }
+      : { title: 'Choisis l\'archive du pack', properties: ['openFile'], filters: [{ name: 'Archives', extensions: ['zip', 'rar', '7z'] }] });
+    return r.canceled ? null : r.filePaths;
+  },
+  // Chaque pack importé devient une entrée de la liste, prête à être choisie sur un serveur.
+  async importPack(sources) {
+    const p = await packs.importPack(needRoot(), sources.filter(f => typeof f === 'string' && path.isAbsolute(f)));
+    const config = { id: id(), name: p.label.slice(0, 40), mods: [], pack: p.id, enb: true, reshade: !!p.reshade, preset: p.reshade ? p.presets[0] || null : null };
+    data.configs.push(config);
+    data = normalize(data);
+    save();
+    return { configId: config.id, refused: p.refused };
+  },
+  async removeConfig(configId) {
+    const c = data.configs.find(x => x.id === configId);
+    if (!c) return;
+    // Une copie du pack peut encore se servir des mêmes fichiers.
+    if (c.pack && core.resolveRoot(data.root) && !data.configs.some(x => x !== c && x.pack === c.pack)) {
+      if (packs.activePack(data.root) === c.pack) { await mustBeClosed(); packs.release(data.root); }
+      const dir = packs.packDir(data.root, c.pack);
+      if (fs.existsSync(dir)) await shell.trashItem(dir);
+    }
+    data.configs = data.configs.filter(x => x !== c);
+    data = normalize(data);
+    save();
+  },
+  async separateReshade() { await mustBeClosed(); core.separateReshade(needRoot()); },
   async importMods(files) {
     const root = needRoot();
     if (!files) {
@@ -615,7 +647,8 @@ const api = {
     shell.openPath(dir);
   },
   openLink(url) {
-    if (/^https:\/\//i.test(url)) shell.openExternal(url);
+    // enbdev.com, le site officiel d'ENB, n'est donné qu'en http.
+    if (/^(https:\/\/|http:\/\/enbdev\.com\/)/i.test(url)) shell.openExternal(url);
   },
   async exportData() {
     const r = await dialog.showSaveDialog(win, { defaultPath: 'orion-sauvegarde.json', filters: [{ name: 'Sauvegarde', extensions: ['json'] }] });
