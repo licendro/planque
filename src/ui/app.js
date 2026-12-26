@@ -26,6 +26,39 @@ async function run(fn) {
 async function refresh() {
   state = await call('state');
   render();
+  prompts();
+}
+
+// Questions affichées d'elles-mêmes, une à la fois, jamais pendant une partie ou une saisie.
+let shortcutSeen = false, updateSeen = null;
+function prompts() {
+  if ($('dialog[open]') || launching || state.playing || document.activeElement?.matches('#page input[type=text], #page textarea')) return;
+  if (state.askShortcut && !shortcutSeen) { shortcutSeen = true; return shortcutDialog(); }
+  if (state.update && updateSeen !== state.update.version) { updateSeen = state.update.version; updateScreen(state.update); }
+}
+function shortcutDialog() {
+  openDialog(`<h2>Mettre Orion sur le Bureau ?</h2><p>Un raccourci te permettra d'ouvrir Orion sans rechercher le fichier Orion.exe.</p>
+    <div class="row foot"><button type="button" class="btn quiet" id="noShortcut">Non merci</button><button class="btn primary">Créer le raccourci</button></div>`,
+    async () => { await call('appShortcut', true); toast('Raccourci ajouté sur le Bureau'); setTimeout(refresh); });
+  $('#noShortcut').onclick = async () => { $('#dialog').close(); await call('appShortcut', false); refresh(); };
+}
+function updateScreen(u) {
+  const d = $('#maj');
+  d.innerHTML = `<img src="icon.png" alt=""><p class="kicker">Mise à jour disponible</p><h2>Orion ${esc(u.version)}</h2><p class="notes">${esc(u.notes)}</p>
+    <button class="btn primary" id="majYes">Mettre à jour maintenant</button><button class="btn quiet" id="majNo">Plus tard</button><p class="muted" id="majInfo" role="status">Orion se ferme, puis se rouvre tout seul.</p>`;
+  $('#majNo').onclick = () => d.close();
+  $('#majYes').onclick = async () => {
+    const buttons = d.querySelectorAll('button');
+    buttons.forEach(b => { b.disabled = true; });
+    $('#majYes').textContent = 'Mise à jour en cours…';
+    $('#majInfo').textContent = 'Le téléchargement peut prendre une minute ou deux. Ne ferme pas Orion.';
+    try { await call('installUpdate'); } catch (e) {
+      buttons.forEach(b => { b.disabled = false; });
+      $('#majYes').textContent = 'Réessayer';
+      $('#majInfo').textContent = e.message;
+    }
+  };
+  if (!d.open) d.showModal();
 }
 
 function openDialog(html, onSubmit) {
@@ -402,7 +435,7 @@ function settingsPage() {
       <input type="text" data-change="setting" data-field="discordId" data-key="discord" placeholder="Identifiant de l'application" aria-label="Identifiant de l'application Discord" value="${esc(state.settings.discordId)}"></div>
     <div><h2>Mises à jour</h2><p class="muted">Tu utilises Orion ${esc(state.version)}.${state.updatesOn ? '' : ' Les mises à jour ne sont pas encore reliées à un site.'}</p>
       <div class="switches">${toggle('autoUpdate', 'Installer les mises à jour toutes seules, en quittant')}</div>
-      <div class="choices"><button class="btn" data-do="checkUpdate" ${state.updatesOn ? '' : 'disabled'}>Chercher une mise à jour</button></div></div>
+      <div class="choices"><button class="btn" data-do="checkUpdate" ${state.updatesOn ? '' : 'disabled'}>Chercher une mise à jour</button>${state.canShortcut ? '<button class="btn" data-do="appShortcut">Mettre Orion sur le Bureau</button>' : ''}</div></div>
     <div><h2>Sauvegarde</h2><p class="muted">Contient tes serveurs, pseudos, personnages et packs. Les fichiers des packs ne sont pas inclus.</p>
       <div class="choices"><button class="btn" data-do="exportData">Exporter</button><button class="btn" data-do="importData">Importer</button></div></div></div>`;
 }
@@ -505,7 +538,7 @@ async function playersDialog() {
 
 // Ctrl K : tout faire au clavier
 function findDialog() {
-  if (!state || $('#dialog').open) return;
+  if (!state || $('dialog[open]')) return;
   const go = p => () => $(`#nav [data-page="${p}"]`).click();
   const items = [
     ...sortedServers().map(s => ({ text: `Jouer sur ${s.name}`, side: statusOf(s)?.online ? `${statusOf(s).players}/${statusOf(s).max}` : '', off: !state.rootOk, run: () => { page = 'play'; serverId = s.id; render(); play(s.id); } })),
@@ -666,8 +699,9 @@ const actions = {
   report: () => run(async () => { if (await call('report')) toast('Rapport créé, sans tes identifiants ni ton adresse IP'); }),
   cleanAll: () => confirmDialog('Vider le cache et les crashs ?', `${cleanSize ? `${size(cleanSize)} seront libérés. ` : ''}Les journaux et rapports de crash partent aussi. La prochaine connexion sera plus longue.`, 'Tout vider', async () => { await call('cleanAll'); cleanSize = 0; toast('Cache et crashs vidés'); }),
   programs: () => run(programsDialog),
-  checkUpdate: () => run(async () => { const v = await call('checkUpdate'); toast(v ? `Orion ${v} est disponible` : 'Tu as la dernière version'); }),
-  installUpdate: () => run(async () => { toast('Mise à jour en cours, Orion va redémarrer'); await call('installUpdate'); }),
+  checkUpdate: () => run(async () => { const v = await call('checkUpdate'); if (v) updateSeen = null; else toast('Tu as la dernière version'); }),
+  installUpdate: () => updateScreen(state.update),
+  appShortcut: () => run(async () => { await call('appShortcut', true); toast('Raccourci ajouté sur le Bureau'); }),
   server: id => { serverId = id; render(); },
   config: id => { configId = id; render(); },
   play: () => play(serverId),

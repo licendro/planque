@@ -258,3 +258,12 @@ kbd { font: inherit; font-size: 13px; white-space: nowrap; }
 @media (max-width: 1240px) { kbd { display: none; } }
 @media (max-width: 1140px) { header { gap: 14px; } nav button { padding-inline: 9px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } #takeoff span:not(.logo) { animation: none; } }
+
+/* Mise à jour : tout l'écran, impossible à manquer */
+#maj { width: 100vw; height: 100vh; max-width: none; max-height: none; border-radius: 0; box-shadow: none; padding: 40px; text-align: center; background: radial-gradient(circle at 50% 38%, #24356f 0, var(--void) 62%); }
+#maj[open] { display: grid; align-content: center; justify-items: center; gap: 18px; }
+#maj img { width: 112px; height: 112px; border-radius: 32px; box-shadow: 0 0 90px var(--betelgeuse); }
+#maj .kicker { font-size: 20px; color: var(--betelgeuse); }
+#maj h2 { font: 700 60px/1.1 var(--display); }
+#maj .notes { max-width: 60ch; font-size: 18px; line-height: 1.5; }
+#maj .btn.primary { margin-top: 14px; padding: 18px 40px; border-radius: 40px; font-size: 20px; }

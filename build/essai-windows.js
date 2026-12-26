@@ -32,7 +32,7 @@ class F { static void Main(string[] a) {
   }));
   const exe = path.join(dir, 'Orion.exe');
   fs.copyFileSync(path.join(__dirname, '..', 'dist', 'Orion.exe'), exe);
-  spawn(exe, [`--serveur=${id}`], { detached: true, stdio: 'ignore' }).unref();
+  spawn(exe, [`--serveur=${id}`, '--remote-debugging-port=9333'], { detached: true, stdio: 'ignore' }).unref();
   await until('partie notée dans le journal', () => { try { return JSON.parse(fs.readFileSync(saved, 'utf8')).history?.length === 1; } catch { return false; } });
   assert.deepEqual(fs.readdirSync(app('mods')), ['a.rpf']);
   assert.ok(fs.existsSync(path.join(root, 'Orion-reserve', 'mods', 'b.rpf')));
@@ -50,6 +50,20 @@ class F { static void Main(string[] a) {
   assert.deepEqual(fs.readdirSync(app('mods')).sort(), ['a.rpf', 'b.rpf']);
   assert.match(fs.readFileSync(gfx, 'utf8'), /1\.000000/);
   console.log('ok : mods du joueur et graphismes revenus');
+  // Raccourci du Bureau : on parle à la vraie fenêtre d'Orion.
+  const page = (await (await fetch('http://127.0.0.1:9333/json')).json()).find(p => p.type === 'page'), ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((ok, ko) => { ws.onopen = ok; ws.onerror = ko; });
+  const ask = expression => new Promise((ok, ko) => {
+    ws.onmessage = m => { const r = JSON.parse(m.data).result; if (r.exceptionDetails) ko(new Error(JSON.stringify(r.exceptionDetails))); else ok(r.result.value); };
+    ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+  });
+  assert.equal(await ask("window.orion.call('state').then(s => s.askShortcut)"), true);
+  await ask("window.orion.call('appShortcut', true)");
+  assert.equal(await ask("window.orion.call('state').then(s => s.askShortcut)"), false);
+  ws.close();
+  const target = execFileSync('powershell', ['-NoProfile', '-Command', "(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Orion.lnk').TargetPath"]).toString().trim();
+  assert.equal(fs.realpathSync.native(target).toLowerCase(), fs.realpathSync.native(exe).toLowerCase());
+  console.log('ok : raccourci du Bureau proposé, créé, et plus demandé');
   // Mise à jour : l'exe est verrouillé tant qu'il tourne, puis remplacé et rouvert une fois fermé.
   const running = () => execFileSync('tasklist', ['/FI', 'IMAGENAME eq Orion.exe', '/NH']).toString().includes('Orion.exe');
   const stop = () => { try { execFileSync('taskkill', ['/F', '/T', '/IM', 'Orion.exe'], { stdio: 'ignore' }); } catch { /* déjà fermé */ } };

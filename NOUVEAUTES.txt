@@ -1,1 +1,1 @@
-« FiveM d'origine » garde maintenant tes propres mods. Orion te prévient si FiveM ne s'est pas ouvert, ne le lance plus deux fois, ne compte plus la veille du PC comme du temps de jeu et ne perd plus un texte en cours de saisie.
+Les mises à jour s'affichent maintenant en grand, et Orion propose de créer son raccourci sur le Bureau à la première ouverture.

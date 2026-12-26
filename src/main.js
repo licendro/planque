@@ -70,7 +70,7 @@ function normalize(d) {
     hunt: huntServer && huntConfig && Array.isArray(d.hunt.state?.suspects) ? d.hunt : null,
     settings: {
       accent: oneOf(st.accent, ['betelgeuse', 'rigel', 'nebuleuse', 'aurore'], 'betelgeuse'), sky: oneOf(st.sky, ['heure', 'jour', 'couchant', 'nuit'], 'heure'), quality: oneOf(st.quality, ['belle', 'legere'], 'belle'),
-      minimize: st.minimize !== false, planet: st.planet !== false, stay: st.stay !== false, stayTold: !!st.stayTold, autoUpdate: st.autoUpdate !== false, closePrograms: !!st.closePrograms,
+      minimize: st.minimize !== false, planet: st.planet !== false, stay: st.stay !== false, stayTold: !!st.stayTold, shortcutAsked: !!st.shortcutAsked, autoUpdate: st.autoUpdate !== false, closePrograms: !!st.closePrograms,
       startup: !!st.startup, relaunch: oneOf(st.relaunch, ['off', 'ask', 'auto'], 'ask'), cleanDays: oneOf(st.cleanDays, [0, 3, 7, 14, 30], 0),
       lastClean: Number(st.lastClean) || 0, screen: Number.isInteger(st.screen) && st.screen >= 0 && st.screen < 8 ? st.screen : null,
       discordId: /^\d{15,22}$/.test(st.discordId || '') ? st.discordId : ''
@@ -127,6 +127,18 @@ const needRoot = () => {
   return data.root;
 };
 
+// Orion est un seul .exe, sans installateur : le raccourci du Bureau est proposé à la première ouverture.
+const desktopLink = () => path.join(app.getPath('desktop'), 'Orion.lnk');
+const canShortcut = () => process.platform === 'win32' && !!EXE;
+function writeDesktopLink() {
+  if (!shell.writeShortcutLink(desktopLink(), { target: EXE, icon: EXE, iconIndex: 0, description: 'Orion, launcher FiveM' })) throw new Error('Windows a refusé de créer le raccourci.');
+}
+// L'exe a été déplacé : le raccourci le suit.
+function repairDesktopLink() {
+  if (!canShortcut() || !fs.existsSync(desktopLink())) return;
+  try { if (!fs.existsSync(shell.readShortcutLink(desktopLink()).target)) writeDesktopLink(); } catch { /* raccourci illisible : on n'y touche pas */ }
+}
+
 function snapshot() {
   const ok = !!core.resolveRoot(data.root);
   return {
@@ -139,6 +151,7 @@ function snapshot() {
     crashes: ok ? tools.listCrashes(data.root) : [],
     screens: screen.getAllDisplays().map((d, i) => `Écran ${i + 1} (${d.size.width} × ${d.size.height})`),
     gfxReady: fs.existsSync(tools.gfxFile()),
+    canShortcut: canShortcut(), askShortcut: canShortcut() && !data.settings.shortcutAsked && !fs.existsSync(desktopLink()),
     version: app.getVersion(), update, updatesOn: !!config.updateFeed, discordOn: !!discordId()
   };
 }
@@ -436,6 +449,7 @@ async function findUpdate() {
   const found = await tools.checkUpdate(config.updateFeed, app.getVersion());
   if (!found) return null;
   if (update?.ready && update.version === found.version) return found;
+  if (update?.version !== found.version && win && !win.isVisible()) notify(`Orion ${found.version} est disponible`, 'Clique pour ouvrir Orion et mettre à jour.');
   update = { version: found.version, notes: found.notes, ready: false };
   win?.webContents.send('changed');
   return found;
@@ -492,7 +506,7 @@ const api = {
     save();
   },
   setting(key, value) {
-    if (!Object.hasOwn(data.settings, key) || ['lastClean', 'stayTold'].includes(key)) return;
+    if (!Object.hasOwn(data.settings, key) || ['lastClean', 'stayTold', 'shortcutAsked'].includes(key)) return;
     if (key === 'discordId' && value && !/^\d{15,22}$/.test(value)) throw new Error('L\'identifiant Discord est une suite de 15 à 22 chiffres.');
     data = normalize({ ...data, settings: { ...data.settings, [key]: value } });
     // Activer le vidage automatique ne vide pas tout de suite : le compte à rebours part de maintenant.
@@ -524,6 +538,15 @@ const api = {
     if (!shell.writeShortcutLink(path.join(app.getPath('desktop'), `${name}.lnk`), { target, args: `--serveur=${s.id}`, icon: target, iconIndex: 0, description: `Jouer sur ${s.name}` })) {
       throw new Error('Windows a refusé de créer le raccourci.');
     }
+  },
+  // Réponse à la question du premier démarrage, ou bouton des réglages.
+  appShortcut(yes) {
+    if (yes) {
+      if (!canShortcut()) throw new Error('Le raccourci marche seulement avec Orion.exe, sous Windows.');
+      writeDesktopLink();
+    }
+    data.settings.shortcutAsked = true;
+    save();
   },
   share(serverId) {
     const s = data.servers.find(x => x.id === serverId), c = data.configs.find(x => x.id === s?.configId);
@@ -807,6 +830,7 @@ app.whenReady().then(() => {
   setInterval(autoClean, 3600000);
   // Réécrit à chaque démarrage : l'exe a pu être déplacé ou renommé.
   if (EXE && data.settings.startup) app.setLoginItemSettings({ openAtLogin: true, path: EXE, args: ['--discret'] });
+  repairDesktopLink();
   autoUpdate();
   setInterval(autoUpdate, 6 * 3600000);
 });
