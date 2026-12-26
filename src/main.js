@@ -23,6 +23,8 @@ let update = null;  // { version, notes, ready }
 const statuses = new Map();
 const discord = new tools.Discord();
 
+// Sans ça, Chromium peut refuser la 3D pour de bon après un plantage du pilote graphique, fréquent en jeu.
+app.disableDomainBlockingFor3DAPIs();
 if (!app.requestSingleInstanceLock()) app.quit();
 
 /* ---------- Données ---------- */

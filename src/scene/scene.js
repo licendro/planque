@@ -79,8 +79,8 @@ function moon() {
   return new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: '#c9c6cf', flatShading: true, roughness: 1 }));
 }
 
-function start(canvas, labels) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+function start(canvas, labels, plain) {
+  const renderer = new THREE.WebGLRenderer(plain ? { canvas } : { canvas, antialias: true, powerPreference: 'low-power' });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.25;
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, 1, 0.1, 120);
@@ -303,7 +303,5 @@ function start(canvas, labels) {
 }
 
 window.UNIVERSES = UNIVERSES;
-try { window.planet = start(document.getElementById('sky'), document.getElementById('labels')); } catch (e) {
-  console.warn('3D indisponible', e.message); // l'interface marche sans la planète
-  window.planet = null;
-}
+// Peut échouer (pilote occupé, 3D bloquée) : l'interface relance alors, sans les options lourdes.
+window.startPlanet = plain => start(document.getElementById('sky'), document.getElementById('labels'), plain);

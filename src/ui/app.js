@@ -165,12 +165,43 @@ function loadPlanet() {
   planetAsked = true;
   const s = document.createElement('script');
   s.src = 'scene.js';
-  s.onload = () => { window.planet?.onSelect(id => { look(false); actions.server(id); }); syncPlanet(); };
+  s.onload = () => bootPlanet();
+  s.onerror = () => { window.planet = null; planetError = 'fichier de la planète illisible'; syncPlanet(); };
   setTimeout(() => document.body.append(s), 60);
+}
+// La 3D peut échouer au démarrage : on réessaie trois fois, puis le bouton Planète permet de relancer.
+let planetError = '';
+function bootPlanet(tries = 0) {
+  if (tries) { // une toile déjà refusée ne peut pas resservir
+    const old = $('#sky'), fresh = old.cloneNode();
+    fresh.hidden = false;
+    old.replaceWith(fresh); $('#labels').replaceChildren();
+  }
+  try {
+    window.planet = window.startPlanet(tries > 0);
+    window.planet.onSelect(id => { look(false); actions.server(id); });
+    planetError = '';
+  } catch (e) {
+    window.planet = null; planetError = e.message;
+    console.warn('3D indisponible', e.message);
+    if (tries < 3) setTimeout(() => bootPlanet(tries + 1), 1500 * (tries + 1));
+  }
+  syncPlanet();
+  if (page === 'settings' && !busy()) render();
+}
+async function planetButton() {
+  if (!state.settings.planet) { await run(() => call('setting', 'planet', true)); return; }
+  if (window.planet !== null) return look(!looking);
+  bootPlanet(3);
+  if (planetError) toast(`La 3D ne démarre pas sur ce PC : ${planetError}`, true);
 }
 function syncPlanet() {
   loadPlanet();
-  document.body.classList.toggle('no-planet', !state.settings.planet || window.planet === null);
+  const hiddenPlanet = !state.settings.planet || window.planet === null;
+  if (hiddenPlanet && looking) look(false);
+  document.body.classList.toggle('no-planet', hiddenPlanet);
+  $('#look span').textContent = hiddenPlanet ? 'Afficher la planète' : 'Planète';
+  $('#look').title = hiddenPlanet ? 'Afficher la planète 3D' : 'Cacher les panneaux (Échap pour revenir)';
   window.planet?.update({
     servers: state.servers.map(s => ({ id: s.id, universe: s.universe, online: !!statusOf(s)?.online, label: s.name + (statusOf(s)?.online ? `, ${plural(statusOf(s).players, 'joueur')}` : '') })),
     selected: serverId, page: page === 'play' ? 'play' : page, view: VIEWS[page], space: freeSpace(), on: state.settings.planet, busy: !!state.playing, sky: state.settings.sky, quality: state.settings.quality
@@ -465,6 +496,7 @@ function settingsPage() {
       <label class="line">Qualité<select class="field" data-change="setting" data-field="quality" data-key="quality">${options([['belle', 'Belle, avec les ombres'], ['legere', 'Légère, pour un petit PC']], state.settings.quality)}</select></label></div></div>
     <div class="switches"><h2>Launcher</h2>
       ${toggle('planet', 'Afficher la planète 3D (à couper sur un petit PC)')}
+      ${state.settings.planet && planetError ? `<p class="warn">La planète n'a pas pu démarrer : ${esc(planetError)}</p>` : ''}
       ${toggle('minimize', 'Réduire Orion quand le jeu démarre')}
       ${toggle('stay', 'Rester près de l\'horloge quand je ferme la fenêtre, pour les alertes et l\'affluence')}
       ${toggle('startup', 'Démarrer avec Windows')}</div>
@@ -835,7 +867,7 @@ document.addEventListener('drop', e => {
 });
 window.addEventListener('focus', () => { if (state && !$('#dialog').open && !document.activeElement?.matches('select,input,textarea')) refresh(); });
 addEventListener('resize', () => { if (state) syncPlanet(); });
-$('#look').onclick = () => look(!looking);
+$('#look').onclick = planetButton;
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && looking && !$('dialog[open]')) look(false); });
 // Redessiner pendant une saisie effacerait le texte pas encore enregistré : on attend la fin.
 let owed = false;

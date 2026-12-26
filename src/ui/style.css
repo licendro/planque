@@ -264,7 +264,7 @@ kbd { font: inherit; font-size: 13px; white-space: nowrap; }
 @keyframes appear { from { opacity: 0; } }
 
 /* Sans planète (petit PC ou 3D indisponible), la fiche du serveur prend toute la place. */
-.no-planet .detail { flex: 1 !important; } .no-planet .stack { width: 100%; max-width: 980px; } .no-planet #look { display: none; }
+.no-planet .detail { flex: 1 !important; } .no-planet .stack { width: 100%; max-width: 980px; } .no-planet #look { color: var(--betelgeuse); }
 .no-planet .play .plot text { font-size: 12px; }
 @media (max-width: 1200px) { .rail { width: 214px; } .play .detail { flex-basis: 380px; } .configs .detail, .characters .detail { flex-basis: 540px; } }
 @media (max-height: 720px) { #side svg { width: 17px; height: 17px; } #side button { padding-block: 5px 4px; } .brand { height: 36px; margin-bottom: 2px; } }
