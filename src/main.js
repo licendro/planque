@@ -35,7 +35,7 @@ const PROGRAM = /^[\w .()+-]{1,80}\.exe$/i;
 function normalize(d) {
   const arr = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
   const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
-  // Avant la 2.1.2, « FiveM d'origine » était un pack vide, qui rangeait aussi les mods du joueur.
+  // Avant la 2.1.3, « FiveM d'origine » était un pack vide, qui rangeait aussi les mods du joueur.
   const isOriginal = c => c.original === true || (c.original === undefined && c.name === ORIGINAL && !c.mods?.length && !c.pack && !c.reshade && c.enb === false);
   const configs = arr(d.configs).map(c => (isOriginal(c) ? { ...c, mods: [], reshade: false, enb: false, pack: null, preset: null, original: true } : { ...c, original: false })).map(c => ({
     id: str(c.id) || id(), name: str(c.name, 40) || 'Sans nom',
