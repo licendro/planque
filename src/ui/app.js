@@ -76,7 +76,16 @@ window.orion.on('statuses', v => {
 
 /* ---------- Pages ---------- */
 
+// Redessiner pendant qu'un bouton est enfoncé ferait perdre le clic : on attend qu'il soit relâché.
+let pressed = false, late = false;
+const letGo = () => { pressed = false; if (late) render(); };
+document.addEventListener('pointerdown', e => { pressed = !!e.target.closest?.('button'); }, true);
+for (const name of ['pointerup', 'pointercancel']) document.addEventListener(name, () => setTimeout(letGo), true);
+window.addEventListener('blur', letGo);
+
 function render() {
+  late = pressed;
+  if (pressed) return;
   document.querySelectorAll('#nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.page === (page === 'gallery' ? 'configs' : page)));
   const main = $('#page');
   const scroll = $('.scroll', main)?.scrollTop, focus = document.activeElement?.dataset?.key;

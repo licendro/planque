@@ -1,1 +1,1 @@
-Corrige l'erreur « This application should be launched directly from the shell » au lancement de FiveM.
+FiveM s'ouvre de nouveau normalement (fini l'erreur « launched directly from the shell ») et les clics ne se perdent plus.
