@@ -1,0 +1,41 @@
+{
+  "name": "planque",
+  "productName": "Planque",
+  "version": "1.2.0",
+  "description": "Launcher FiveM : serveurs, pseudos, mods et ReShade",
+  "author": "Planque",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "dist": "electron-builder --win --x64 --publish never",
+    "fiche": "node build/fiche.js"
+  },
+  "build": {
+    "appId": "app.planque.launcher",
+    "files": [
+      "src/**/*"
+    ],
+    "electronLanguages": [
+      "fr",
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "icon": "build/icon.png"
+    },
+    "portable": {
+      "artifactName": "Planque-Portable-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "@fontsource/barlow": "^6.0.0",
+    "@fontsource/bodoni-moda": "^6.0.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "private": true,
+  "repository": "github:licendro/planque"
+}

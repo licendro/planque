@@ -1,1 +1,24 @@
-# planque
+# Planque
+
+Launcher Windows pour FiveM (version classique, GTA V Legacy) : un pseudo, une config de mods et un réglage ReShade par serveur.
+
+- `src/core.js` : fichiers FiveM, ReShade, pseudo, statut des serveurs (testé par `npm test`)
+- `src/main.js` : fenêtre, lancement du jeu, données
+- `src/ui/` : interface
+
+Les mods désactivés sont déplacés dans `FiveM\Planque-reserve`, jamais supprimés. Avant la première modification d'un fichier de FiveM (`CitizenFX.ini`, `ReShade.ini`, `fivem.cfg`), une copie `.planque-original` est gardée à côté.
+
+    npm install
+    npm start        # lancer
+    npm test         # tests
+    npm run dist     # créer l'exe dans dist/
+
+## Publier une mise à jour
+
+1. Écrire les changements dans `NOUVEAUTES.txt` (une ou deux phrases, affichées dans le launcher).
+2. Augmenter `version` dans `package.json`.
+3. Pousser sur `main`.
+
+GitHub teste sur Windows, compile l'exe et publie la version. Chaque launcher la voit au démarrage puis toutes les 6 heures, contrôle l'empreinte de l'exe et s'installe en quittant. Le dépôt doit être public pour que les launchers puissent la télécharger.
+
+Qui contrôle ce compte GitHub contrôle le launcher de tout le monde : active la double authentification.

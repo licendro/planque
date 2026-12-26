@@ -1,0 +1,560 @@
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const call = window.planque.call;
+
+let state, page = 'play', serverId = null, configId = null, characterId = null, launching = false;
+let services = null, cleanSize = null, gallery = null;
+const charts = new Map(); // serveur -> relevés d'affluence
+
+/* ---------- Outils ---------- */
+
+function toast(text, bad) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (bad ? ' bad' : '');
+  el.textContent = text;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), bad ? 8000 : 4000);
+}
+setInterval(() => { if (page === 'play' && state && !busy()) render(); }, 60000); // heure du prochain reboot
+
+// Exécute une action, affiche l'erreur s'il y en a une, puis redessine.
+async function run(fn) {
+  try { await fn(); } catch (e) { toast(e.message, true); }
+  await refresh();
+}
+async function refresh() {
+  state = await call('state');
+  render();
+}
+
+function openDialog(html, onSubmit) {
+  const d = $('#dialog');
+  d.innerHTML = `<form method="dialog">${html}</form>`;
+  $('form', d).onsubmit = async e => {
+    e.preventDefault();
+    try {
+      if ((await onSubmit(new FormData(e.target))) !== false) d.close();
+    } catch (err) { toast(err.message, true); }
+  };
+  $('[data-cancel]', d)?.addEventListener('click', () => d.close());
+  d.showModal();
+}
+const confirmDialog = (title, text, yes, fn) => openDialog(`
+  <h2>${esc(title)}</h2><p>${esc(text)}</p>
+  <div class="row foot"><button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn primary">${esc(yes)}</button></div>`,
+  async () => { await fn(); await refresh(); });
+
+const size = b => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' Go' : b >= 1e6 ? Math.round(b / 1e6) + ' Mo' : Math.max(1, Math.round(b / 1e3)) + ' Ko';
+const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
+const playtime = s => s < 60 ? '' : s < 3600 ? `${Math.floor(s / 60)} min de jeu` : `${Math.floor(s / 3600)} h ${String(Math.floor(s / 60) % 60).padStart(2, '0')} de jeu`;
+const configSummary = c => `${c.mods.length ? plural(c.mods.length, 'mod') : 'Aucun mod'}, ${c.reshade ? 'ReShade activé' : 'sans ReShade'}`;
+const presetName = p => p.split('/').pop().replace(/\.(ini|txt)$/i, '');
+const byId = (list, id) => state[list].find(x => x.id === id);
+const sortedServers = () => [...state.servers].sort((a, b) => b.favorite - a.favorite || b.lastPlayed - a.lastPlayed || a.name.localeCompare(b.name));
+
+const statusOf = s => state.statuses[s.address];
+const clock = t => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const day = t => new Date(t).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+const GFX_NAMES = { fps: 'FPS', equilibre: 'Équilibré', beau: 'Beau' };
+const options = (list, current) => list.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(current ?? '') ? 'selected' : ''}>${esc(t)}</option>`).join('');
+const busy = () => $('#dialog').open || document.activeElement?.matches('select, input[type=text], textarea');
+
+window.planque.on('statuses', v => {
+  if (!state) return;
+  state.statuses = v;
+  charts.clear();
+  if (['play', 'pseudos'].includes(page) && !busy()) render();
+});
+
+/* ---------- Pages ---------- */
+
+function render() {
+  document.querySelectorAll('#nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.page === (page === 'gallery' ? 'configs' : page)));
+  const main = $('#page');
+  const scroll = $('.scroll', main)?.scrollTop, focus = document.activeElement?.dataset?.key;
+  main.className = ['play', 'configs', 'characters'].includes(page) ? '' : 'single';
+  $('#update').innerHTML = updateBar();
+  main.innerHTML = { play: playPage, configs: configsPage, characters: charactersPage, pseudos: pseudosPage, history: historyPage, repair: repairPage, gallery: galleryPage, settings: settingsPage }[page]();
+  if (scroll && $('.scroll', main)) $('.scroll', main).scrollTop = scroll;
+  if (focus) main.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus();
+  afterRender();
+}
+
+function updateBar() {
+  const u = state.update;
+  if (!u) return '';
+  return `<p><b>Planque ${esc(u.version)} est ${u.ready ? 'prête' : 'disponible'}.</b> ${esc(u.notes)}</p><button class="btn primary" data-do="installUpdate">Mettre à jour</button>`;
+}
+
+const missingRoot = () => state.rootOk ? '' : `<div class="alert"><p>FiveM est introuvable sur ce PC. Indique le dossier qui contient FiveM.exe.</p><button class="btn" data-do="pickRoot">Choisir le dossier</button></div>`;
+
+function reshadeAlert() {
+  const r = state.reshade;
+  if (!r?.installed) return '';
+  if (r.crashyVersion) return `<div class="alert"><p>Ta version de ReShade (5.9.0) est bloquée par FiveM car elle fait planter le jeu. Installe une version plus récente.</p></div>`;
+  if (!r.needsAck) return '';
+  return `<div class="alert"><p>FiveM bloque ReShade ${esc(r.version)} par défaut, car les versions 5 et plus peuvent faire planter le jeu. Tu peux l'autoriser à tes risques.</p><button class="btn" data-do="allowReshade">Autoriser ReShade</button></div>`;
+}
+
+function playPage() {
+  const servers = sortedServers();
+  if (!byId('servers', serverId)) serverId = servers[0]?.id || null;
+  const item = s => {
+    const st = statusOf(s), p = byId('pseudos', s.pseudoId);
+    return `<button class="item" data-do="server" data-id="${s.id}" data-key="s${s.id}" ${s.id === serverId ? 'aria-current="true"' : ''}>
+      <span class="name">${s.favorite ? '<img class="fav" src="cocarde.svg" alt="Favori">' : ''}${esc(s.name)}</span>
+      <span class="count">${st?.online ? `${st.players}/${st.max}` : ''}</span>
+      <span class="sub">${st?.friends.length ? `<b class="friend">${esc(st.friends.join(', '))}</b>` : esc([p?.name, byId('configs', s.configId)?.name].filter(Boolean).join(', ') || 'Pseudo et mods inchangés')}</span></button>`;
+  };
+  const folders = [...new Set(servers.map(s => s.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const loose = servers.filter(s => !s.folder).map(item).join('');
+  const rail = loose + folders.map(f => `<h3>${esc(f)}</h3>${servers.filter(s => s.folder === f).map(item).join('')}`).join('');
+  return `<aside class="rail">${rail}<button class="btn" data-do="editServer">Ajouter un serveur</button><button class="btn quiet" data-do="addShare">Coller un code de partage</button></aside>${serverDetail()}`;
+}
+
+function statusLine(s) {
+  const st = statusOf(s);
+  if (!st) return 'Vérification du serveur…';
+  if (!st.online) return 'Statut indisponible. Le serveur est éteint ou masque ses infos.';
+  return `${plural(st.players, 'joueur')} sur ${st.max}${st.ping != null ? `, réponse en ${st.ping} ms` : ''}`;
+}
+function rebootLine(s) {
+  const now = new Date();
+  const next = s.reboots.split(', ').filter(Boolean).flatMap(t => [0, 1].map(d => {
+    const [h, m] = t.split(':').map(Number);
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + d, h, m);
+  })).filter(d => d > now).sort((a, b) => a - b)[0];
+  if (!next) return '';
+  const min = Math.round((next - now) / 60000);
+  return `Prochain reboot à ${clock(next)}, dans ${min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}`}`;
+}
+
+function pureAlert(s, c) {
+  const pure = statusOf(s)?.pure;
+  if (!pure || !c?.mods.length) return '';
+  return `<div class="alert"><p>${pure >= 2
+    ? 'Ce serveur interdit les mods : FiveM ne chargera aucun de tes fichiers .rpf et .asi ici.'
+    : 'Ce serveur limite les mods : FiveM ne chargera qu\'une partie de tes fichiers ici.'}</p></div>`;
+}
+
+function serverDetail() {
+  const s = byId('servers', serverId);
+  if (!s) return `<section class="detail"><div class="empty">${missingRoot()}<h1>Aucun serveur enregistré</h1><p class="muted">Ajoute ton premier serveur avec son lien cfx.re ou son IP. Tu choisiras ensuite le pseudo et les mods à utiliser dessus.</p><button class="btn primary" data-do="editServer">Ajouter un serveur</button></div></section>`;
+  const p = byId('pseudos', s.pseudoId), c = byId('configs', s.configId);
+  const playing = state.playing === s.id;
+  const choice = (id, name, sub) => `<button class="choice" data-do="useConfig" data-id="${id || ''}" data-key="c${id || ''}" aria-pressed="${(s.configId || '') === (id || '')}"><b>${esc(name)}</b><span>${esc(sub)}</span></button>`;
+  return `<section class="detail"><div class="scroll">
+    ${missingRoot()}
+    <div class="top"><div><h1>${esc(s.name)}</h1><p class="status muted">${esc(statusLine(s))}</p>
+      ${s.reboots ? `<p class="muted">${esc(rebootLine(s))}</p>` : ''}
+      ${statusOf(s)?.friends.length ? `<p class="friend">En ligne : ${esc(statusOf(s).friends.join(', '))}</p>` : ''}</div>
+      <div class="row">
+        <button class="btn quiet" data-do="favorite" data-key="fav">${s.favorite ? 'Retirer des favoris' : 'Mettre en favori'}</button>
+        ${s.discord ? '<button class="btn quiet" data-do="discord">Discord</button>' : ''}
+        <button class="btn" data-do="editServer" data-id="${s.id}">Modifier</button>
+      </div></div>
+      <div class="row links">
+        <label class="line"><input type="checkbox" class="switch" data-change="notifyServer" data-key="notify" ${s.notify ? 'checked' : ''}>M'avertir des retours et des reboots</label>
+        <button class="btn quiet" data-do="share">Partager</button><button class="btn quiet" data-do="shortcut">Raccourci sur le Bureau</button></div>
+    <div class="standard"><div class="band"></div><div class="cloth"><small>${p ? 'Nom de guerre' : 'Pseudo inchangé'}</small>
+      <strong class="${(p?.name.length || 9) > 14 ? 'long' : ''}">${esc(p?.name || 'FiveM')}</strong>
+      <span class="hint">Cliquer pour changer de pseudo</span></div><div class="band red"></div>
+      <select data-change="usePseudo" data-key="pseudo" aria-label="Pseudo sur ce serveur">
+        <option value="">Garder le pseudo de FiveM</option>
+        ${state.pseudos.map(x => `<option value="${x.id}" ${x.id === s.pseudoId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+        <option value="+">Nouveau pseudo…</option>
+      </select></div>
+    <div><h2>Config sur ce serveur</h2><div class="choices">
+      ${state.configs.map(x => choice(x.id, x.name, configSummary(x))).join('')}
+      ${choice('', 'Ne rien changer', 'Garde les fichiers en place')}</div></div>
+    ${pureAlert(s, c)}${c?.reshade ? reshadeAlert() : ''}
+    <div><h2>Graphismes</h2><div class="choices"><select class="field" data-change="gfx" data-key="gfx" aria-label="Profil graphique">
+      ${options([['', 'Mes réglages du jeu'], ['fps', 'FPS : le plus fluide'], ['equilibre', 'Équilibré'], ['beau', 'Beau : tout au maximum']], s.gfx)}</select></div>
+      ${s.gfx && !state.gfxReady ? '<p class="warn">Lance FiveM une première fois : le profil s\'appliquera au lancement suivant.</p>' : ''}</div>
+    <div><h2>Affluence sur 24 h</h2><div id="chart" data-id="${s.id}"></div></div>
+    ${s.note ? `<div><h2>Notes</h2><p class="note">${esc(s.note)}</p></div>` : ''}
+  </div>
+  <div class="go"><p class="muted">${playing ? 'Partie en cours' : esc([c ? configSummary(c) : 'Mods inchangés', c?.reshade && c.preset ? `preset ${presetName(c.preset)}` : '', s.gfx && `graphismes ${GFX_NAMES[s.gfx]}`, playtime(s.seconds)].filter(Boolean).join(', '))}</p>
+    <button class="btn primary" data-do="play" data-key="play" ${launching || !state.rootOk ? 'disabled' : ''}>${launching ? 'Préparation…' : 'Jouer'}</button></div></section>`;
+}
+
+function configsPage() {
+  if (!byId('configs', configId)) configId = state.configs[0]?.id || null;
+  const c = byId('configs', configId), r = state.reshade;
+  const rail = state.configs.map(x => `<button class="item" data-do="config" data-id="${x.id}" data-key="k${x.id}" ${x.id === configId ? 'aria-current="true"' : ''}><span class="name">${esc(x.name)}</span><span class="sub">${esc(configSummary(x))}</span></button>`).join('');
+  const aside = `<aside class="rail">${rail}<button class="btn" data-do="newConfig">Nouvelle config</button></aside>`;
+  if (!c) return `${aside}<section class="detail"><div class="empty">${missingRoot()}<h1>Aucune config</h1><p class="muted">Une config retient quels mods activer et si ReShade est allumé.</p></div></section>`;
+  const on = new Set(c.mods.map(m => m.toLowerCase()));
+  const gone = c.mods.filter(id => !state.mods.some(m => m.id.toLowerCase() === id.toLowerCase()));
+  const rows = state.mods.map(m => `<tr><td><input type="checkbox" class="switch" data-change="toggleMod" data-id="${esc(m.id)}" data-key="m${esc(m.id)}" aria-label="${esc(m.name)}" ${on.has(m.id.toLowerCase()) ? 'checked' : ''}></td>
+    <td class="file">${esc(m.name)}</td><td class="muted">${m.kind === 'mods' ? 'Mod' : 'Plugin'}</td><td class="num">${size(m.size)}</td>
+    <td><button class="btn quiet" data-do="trashMod" data-id="${esc(m.id)}">Supprimer</button></td></tr>`).join('');
+  const used = state.servers.filter(s => s.configId === c.id).map(s => s.name);
+  return `${aside}<section class="detail"><div class="scroll">
+    ${missingRoot()}
+    <div><input type="text" class="title-input" data-change="renameConfig" data-key="cname" aria-label="Nom de la config" maxlength="40" value="${esc(c.name)}">
+      <p class="muted">${used.length ? `Utilisée sur ${esc(used.join(', '))}` : 'Utilisée sur aucun serveur pour le moment'}</p></div>
+    <div><h2>ReShade</h2>${r?.installed ? `
+      <div class="row choices"><label class="line"><input type="checkbox" class="switch" data-change="toggleReshade" data-key="rs" ${c.reshade ? 'checked' : ''}>Activer ReShade ${esc(r.version || '')}</label>
+      ${c.reshade ? `<select class="field" data-change="preset" data-key="preset" aria-label="Preset ReShade"><option value="">Garder le dernier preset utilisé</option>
+        ${[...new Set([...r.presets, ...(c.preset ? [c.preset] : [])])].map(p => `<option value="${esc(p)}" ${p === c.preset ? 'selected' : ''}>${esc(presetName(p))}${r.presets.includes(p) ? '' : ' (introuvable)'}</option>`).join('')}</select><button class="btn" data-do="gallery">Galerie des presets</button>` : ''}</div>`
+      : `<p class="muted">ReShade n'est pas installé dans FiveM. Mets sa DLL (dxgi.dll ou d3d11.dll) et tes presets dans le dossier plugins, puis reviens ici.</p><div class="choices"><button class="btn" data-do="folder" data-id="plugins">Ouvrir le dossier plugins</button></div>`}</div>
+    ${c.reshade ? reshadeAlert() : ''}
+    <div><div class="row spread"><h2>Mods</h2><button class="btn" data-do="importMods" ${state.rootOk ? '' : 'disabled'}>Ajouter des mods</button></div>
+      ${rows ? `<table>${rows}</table>` : '<p class="muted">Aucun mod pour l\'instant. Glisse des fichiers .rpf ou .asi dans cette fenêtre.</p>'}
+      ${gone.length ? `<p class="warn">Introuvables sur le disque : ${esc(gone.map(g => g.split('/').pop()).join(', '))}</p>` : ''}</div>
+  </div><div class="go"><div class="row"><button class="btn quiet" data-do="copyConfig">Dupliquer</button><button class="btn quiet" data-do="removeConfig">Supprimer la config</button></div>
+    <button class="btn" data-do="applyConfig" ${state.rootOk ? '' : 'disabled'}>Appliquer sans jouer</button></div></section>`;
+}
+
+function pseudosPage() {
+  return `<div class="stack"><h1>Pseudos et amis</h1><h2>Mes pseudos</h2>
+    ${state.pseudos.length ? `<table>${state.pseudos.map(p => {
+      const used = state.servers.filter(s => s.pseudoId === p.id).map(s => s.name).join(', ');
+      return `<tr><td class="file"><b>${esc(p.name)}</b><br><span class="muted">${esc([p.note, used && `Utilisé sur ${used}`].filter(Boolean).join('. ') || 'Utilisé sur aucun serveur')}</span></td>
+        <td><button class="btn quiet" data-do="editPseudo" data-id="${p.id}">Modifier</button><button class="btn quiet" data-do="removePseudo" data-id="${p.id}">Supprimer</button></td></tr>`;
+    }).join('')}</table>` : '<p class="muted">Enregistre les noms que tu utilises, puis choisis lequel prendre sur chaque serveur.</p>'}
+    <div><button class="btn primary" data-do="editPseudo">Ajouter un pseudo</button></div>
+    <p class="muted">Si Steam est ouvert ou si un pseudo est déjà écrit dans les réglages de FiveM, FiveM peut le garder à la place du tien. Certains serveurs utilisent aussi le nom de ton personnage.</p>
+    <h2>Mes amis</h2>
+    ${state.friends.length ? `<table>${state.friends.map(f => {
+      const on = state.servers.filter(s => statusOf(s)?.friends.includes(f.name)).map(s => s.name).join(', ');
+      return `<tr><td class="file"><b>${esc(f.name)}</b><br><span class="${on ? 'friend' : 'muted'}">${esc(on ? `Sur ${on}` : 'Pas vu sur tes serveurs')}</span></td><td><button class="btn quiet" data-do="removeFriend" data-id="${f.id}">Retirer</button></td></tr>`;
+    }).join('')}</table>` : ''}
+    <p class="muted">Écris le nom qu'ils utilisent sur FiveM. Tu es prévenu quand ils arrivent sur un de tes serveurs, sauf si le serveur masque sa liste de joueurs.</p>
+    <div><button class="btn" data-do="addFriend">Ajouter un ami</button></div></div>`;
+}
+
+function charactersPage() {
+  if (!byId('characters', characterId)) characterId = state.characters[0]?.id || null;
+  const c = byId('characters', characterId);
+  const rail = state.characters.map(x => `<button class="item" data-do="character" data-id="${x.id}" data-key="p${x.id}" ${x.id === characterId ? 'aria-current="true"' : ''}><span class="name">${esc(x.name)}</span><span class="sub">${esc([x.job, byId('servers', x.serverId)?.name].filter(Boolean).join(', ') || 'Fiche à remplir')}</span></button>`).join('');
+  const aside = `<aside class="rail">${rail}<button class="btn" data-do="newCharacter">Nouveau personnage</button></aside>`;
+  if (!c) return `${aside}<section class="detail"><div class="empty"><h1>Aucun personnage</h1><p class="muted">Garde ici l'histoire, le métier, le numéro et les relations de chacun de tes personnages RP.</p><button class="btn primary" data-do="newCharacter">Créer un personnage</button></div></section>`;
+  const field = (k, label, hint) => `<label>${label}<input type="text" data-change="character" data-field="${k}" data-key="f${k}" placeholder="${hint}" value="${esc(c[k])}"></label>`;
+  const area = (k, label, hint) => `<label>${label}<textarea data-change="character" data-field="${k}" data-key="f${k}" placeholder="${hint}">${esc(c[k])}</textarea></label>`;
+  return `${aside}<section class="detail"><div class="scroll form">
+    <input type="text" class="title-input" data-change="character" data-field="name" data-key="fname" aria-label="Nom du personnage" maxlength="60" value="${esc(c.name)}">
+    <div class="fields"><label>Serveur<select class="field" data-change="character" data-field="serverId" data-key="fserver">${options([['', 'Aucun'], ...state.servers.map(s => [s.id, s.name])], c.serverId)}</select></label>
+      ${field('job', 'Métier', 'Mécano, LSPD…')}${field('phone', 'Téléphone', '555-0142')}${field('birth', 'Naissance', '14/07/1989, Marseille')}</div>
+    ${area('relations', 'Relations', 'Famille, associés, ennemis, dettes…')}${area('story', 'Histoire', 'D\'où vient ton personnage, ce qu\'il cherche…')}
+  </div><div class="go"><p class="muted">Tout est enregistré automatiquement</p><button class="btn quiet" data-do="removeCharacter">Supprimer la fiche</button></div></section>`;
+}
+
+function historyPage() {
+  const list = [...state.history].reverse(), total = list.reduce((n, h) => n + h.seconds, 0);
+  return `<div class="stack wide"><div><h1>Journal</h1><p class="muted">${list.length ? `${plural(list.length, 'partie')}, ${playtime(total) || 'moins d\'une minute de jeu'}` : 'Tes parties lancées depuis Planque apparaîtront ici.'}</p></div>
+    ${list.length ? `<table class="log">${list.slice(0, 200).map(h => `<tr><td>${esc(day(h.start))}, ${clock(h.start)}</td><td class="file"><b>${esc(h.name)}</b></td><td class="muted">${esc([h.pseudo, h.config].filter(Boolean).join(', '))}</td>
+      <td class="num">${h.crashed ? '<span class="warn">Crash</span> ' : ''}${esc(playtime(h.seconds).replace(' de jeu', '') || '< 1 min')}</td>
+      <td>${byId('servers', h.serverId) ? `<button class="btn quiet" data-do="openServer" data-id="${esc(h.serverId)}">Ouvrir</button>` : ''}</td></tr>`).join('')}</table>` : ''}</div>`;
+}
+
+function huntPanel() {
+  const h = state.hunt;
+  if (!h) {
+    const ready = state.configs.filter(c => c.mods.length);
+    if (!ready.length || !state.servers.length) return '<p class="muted">Il faut au moins une config avec des mods et un serveur enregistré.</p>';
+    return `<p class="muted">Planque lance le jeu avec une moitié des mods, puis la moitié de la moitié, jusqu'à trouver le fautif. Compte 4 à 6 lancements pour 20 mods.</p>
+      <div class="row choices"><select class="field" id="huntConfig" aria-label="Config à tester">${options(ready.map(c => [c.id, `${c.name} (${plural(c.mods.length, 'mod')})`]))}</select>
+      <select class="field" id="huntServer" aria-label="Serveur pour les tests">${options(sortedServers().map(s => [s.id, s.name]))}</select><button class="btn" data-do="huntStart">Commencer</button></div>`;
+  }
+  const st = h.state, name = m => m.split('/').pop();
+  if (st.done?.innocent) return `<p><b>Tes mods ne sont pas en cause.</b> Le jeu plante aussi sans eux. Vide le cache, essaie sans ReShade, ou préviens l'équipe du serveur.</p><div class="choices"><button class="btn" data-do="huntStop">Terminer</button></div>`;
+  if (st.done) return `<p><b>Le fautif est sûrement ${esc(name(st.done.mod))}.</b> Retire-le de la config, puis joue normalement pour confirmer.</p><div class="choices"><button class="btn primary" data-do="huntRemove">Retirer ce mod</button><button class="btn quiet" data-do="huntStop">Le garder</button></div>`;
+  return `<p><b>Test ${st.step + 1} : ${st.step ? `${plural(st.testing.length, 'mod')} sur ${st.suspects.length} suspects` : 'sans aucun mod'}</b></p>
+    ${st.testing.length ? `<p class="muted">${esc(st.testing.map(name).join(', '))}</p>` : ''}
+    <p class="muted">Lance le test et joue assez longtemps pour que le crash ait le temps d'arriver, puis réponds.</p>
+    <div class="choices"><button class="btn primary" data-do="huntPlay" ${launching ? 'disabled' : ''}>Lancer le test</button><button class="btn" data-do="huntYes">Ça a planté</button><button class="btn" data-do="huntNo">Tout va bien</button><button class="btn quiet" data-do="huntStop">Abandonner</button></div>`;
+}
+
+function repairPage() {
+  return `<div class="stack"><h1>Dépannage</h1>${missingRoot()}
+    <div><h2>Cache et crashs</h2><p class="muted">Vider règle beaucoup de plantages. Les ressources des serveurs seront retéléchargées à la prochaine connexion.</p>
+      <div class="row choices"><button class="btn primary" data-do="cleanAll" ${state.rootOk ? '' : 'disabled'}>Vider le cache et les crashs${cleanSize ? ` (${size(cleanSize)})` : ''}</button>
+      <label class="line">Tout seul<select class="field" data-change="setting" data-field="cleanDays" data-key="clean">${options([[0, 'Jamais'], [3, 'Tous les 3 jours'], [7, 'Toutes les semaines'], [14, 'Toutes les 2 semaines'], [30, 'Tous les mois']], state.settings.cleanDays)}</select></label></div>
+      ${state.settings.lastClean && state.settings.cleanDays ? `<p class="muted">Prochain vidage à partir du ${esc(day(state.settings.lastClean + state.settings.cleanDays * 86400000))}</p>` : ''}</div>
+    <div><h2>Derniers crashs</h2>${state.crashes.length ? `<table>${state.crashes.slice(0, 5).map(c => `<tr><td class="when">${esc(day(c.time))}, ${clock(c.time)}</td><td><b>${esc(c.title)}</b><br><span class="muted">${esc(c.fix)}</span></td></tr>`).join('')}</table>` : '<p class="muted">Aucun crash enregistré.</p>'}
+      <div class="row choices"><button class="btn" data-do="report" ${state.rootOk ? '' : 'disabled'}>Créer un rapport pour le support</button>
+      <label class="line">Après un crash<select class="field" data-change="setting" data-field="relaunch" data-key="relaunch">${options([['ask', 'Me demander'], ['auto', 'Se reconnecter tout seul'], ['off', 'Ne rien faire']], state.settings.relaunch)}</select></label></div></div>
+    <div><h2>Trouver le mod qui fait planter</h2>${huntPanel()}</div>
+    <div><h2>État des services</h2>${services ? `<table>${services.map(x => `<tr><td class="file">${esc(x.name)}</td><td class="${x.ok ? 'muted' : 'warn'}">${esc(x.text)}</td></tr>`).join('')}</table>` : '<p class="muted">Vérification…</p>'}
+      <div class="choices"><button class="btn" data-do="checkServices">Vérifier à nouveau</button><button class="btn quiet" data-do="rockstar">Page officielle Rockstar et FiveM</button></div></div>
+    <div><h2>FiveM bloqué</h2><div class="choices"><button class="btn" data-do="closeFiveM">Forcer la fermeture de FiveM</button></div></div></div>`;
+}
+
+function galleryPage() {
+  const presets = state.reshade?.presets || [];
+  return `<div class="stack wide"><div><h1>Galerie des presets</h1><p class="muted">Compare chaque preset avec et sans effets, pour choisir sans relancer le jeu.</p>
+    <div class="choices"><button class="btn" data-do="backConfigs">Retour à la config</button><button class="btn quiet" data-do="beforeAfter">Faire doubler les captures par ReShade</button></div></div>
+    ${presets.length ? '' : '<p class="muted">Aucun preset trouvé dans le dossier plugins.</p>'}
+    <div class="gallery">${presets.map((p, i) => {
+      const g = gallery?.[p], full = g?.avant && g?.apres;
+      return `<figure>${full ? `<div class="compare"><img src="${g.apres}" alt="Avec ${esc(presetName(p))}"><img class="before" src="${g.avant}" alt="Sans effets"><input type="range" min="0" max="100" value="50" data-compare aria-label="Comparer avant et après"></div>` : '<div class="compare none"><p class="muted">Pas encore de captures</p></div>'}
+        <figcaption><h2>${esc(presetName(p))}</h2><div class="row"><button class="btn" data-do="pickShots" data-id="${i}">${full ? 'Changer les captures' : 'Ajouter deux captures'}</button>${full ? `<button class="btn quiet" data-do="swapShots" data-id="${i}">Inverser</button>` : ''}</div></figcaption></figure>`;
+    }).join('')}</div></div>`;
+}
+
+const toggle = (key, text) => `<label class="line"><input type="checkbox" class="switch" data-change="setting" data-field="${key}" data-key="t${key}" ${state.settings[key] ? 'checked' : ''}>${text}</label>`;
+
+function settingsPage() {
+  return `<div class="stack"><h1>Réglages</h1>
+    <div><h2>Dossier de FiveM</h2><p class="${state.rootOk ? 'muted' : 'warn'}">${esc(state.rootOk ? state.root : 'Introuvable')}</p>
+      <div class="choices"><button class="btn" data-do="pickRoot">Changer</button><button class="btn" data-do="folder" data-id="mods">Dossier mods</button><button class="btn" data-do="folder" data-id="plugins">Dossier plugins</button><button class="btn" data-do="folder" data-id="reserve">Mods désactivés</button></div></div>
+    <div class="switches"><h2>Launcher</h2>
+      ${toggle('minimize', 'Réduire Planque quand le jeu démarre')}
+      ${toggle('stay', 'Rester près de l\'horloge quand je ferme la fenêtre, pour les alertes et l\'affluence')}
+      ${toggle('startup', 'Démarrer avec Windows')}</div>
+    <div><h2>Avant de jouer</h2><div class="switches">${toggle('closePrograms', 'Fermer les programmes gourmands')}</div>
+      <p class="muted">${state.programs.length ? esc(state.programs.map(p => p.replace(/\.exe$/i, '')).join(', ')) : 'Aucun programme choisi'}</p>
+      <div class="row choices"><button class="btn" data-do="programs">Choisir les programmes</button>
+      <label class="line">Écran du jeu<select class="field" data-change="setting" data-field="screen" data-key="screen">${options([['', 'Celui du jeu'], ...state.screens.map((n, i) => [i, n])], state.settings.screen)}</select></label></div></div>
+    <div><h2>Statut Discord</h2><p class="muted">${state.discordOn ? 'Ton statut affiche le serveur sur lequel tu joues.' : 'Colle l\'identifiant d\'une application créée sur discord.com/developers pour afficher ton serveur dans ton statut.'}</p>
+      <input type="text" data-change="setting" data-field="discordId" data-key="discord" placeholder="Identifiant de l'application" aria-label="Identifiant de l'application Discord" value="${esc(state.settings.discordId)}"></div>
+    <div><h2>Mises à jour</h2><p class="muted">Tu utilises Planque ${esc(state.version)}.${state.updatesOn ? '' : ' Les mises à jour ne sont pas encore reliées à un site.'}</p>
+      <div class="switches">${toggle('autoUpdate', 'Installer les mises à jour toutes seules, en quittant')}</div>
+      <div class="choices"><button class="btn" data-do="checkUpdate" ${state.updatesOn ? '' : 'disabled'}>Chercher une mise à jour</button></div></div>
+    <div><h2>Sauvegarde</h2><p class="muted">Contient tes serveurs, pseudos, personnages et configs. Les fichiers des mods ne sont pas inclus.</p>
+      <div class="choices"><button class="btn" data-do="exportData">Exporter</button><button class="btn" data-do="importData">Importer</button></div></div></div>`;
+}
+
+/* ---------- Affluence et galerie ---------- */
+
+async function afterRender() {
+  document.querySelectorAll('[data-compare]').forEach(el => setCompare(el));
+  const box = $('#chart');
+  if (box) {
+    const id = box.dataset.id;
+    if (!charts.has(id)) charts.set(id, await call('samples', id));
+    if (box.isConnected) drawChart(box, charts.get(id));
+  }
+}
+const setCompare = el => { el.previousElementSibling.style.clipPath = `inset(0 ${100 - el.value}% 0 0)`; el.style.setProperty('--x', `${el.value}%`); };
+
+function drawChart(box, points) {
+  if (points.length < 2) {
+    box.innerHTML = '<p class="muted">Planque relève le nombre de joueurs toutes les 10 minutes tant qu\'il est ouvert. La courbe arrive bientôt.</p>';
+    return;
+  }
+  const W = 640, H = 170, L = 44, R = 12, T = 12, B = 26, end = Date.now(), start = end - 24 * 3600000;
+  const peak = points.reduce((a, b) => (b[1] > a[1] ? b : a));
+  const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000].find(s => s * 3 >= peak[1]) || Math.ceil(peak[1] / 3000) * 1000, max = step * 3;
+  const x = t => L + (t - start) / (end - start) * (W - L - R), y = v => H - B - v / max * (H - T - B);
+  // Un trou de plus de 25 min (Planque fermé ou serveur éteint) coupe la ligne.
+  const path = points.map((p, i) => `${i && p[0] - points[i - 1][0] < 25 * 60000 ? 'L' : 'M'}${x(p[0]).toFixed(1)} ${y(p[1]).toFixed(1)}`).join('');
+  const hours = [];
+  for (const d = new Date(start); d <= end; d.setHours(d.getHours() + 1)) { d.setMinutes(0, 0, 0); if (d > start && d.getHours() % 6 === 0) hours.push(+d); }
+  box.innerHTML = `<p class="muted">Pic à ${clock(peak[0])} avec ${plural(peak[1], 'joueur')}</p>
+    <div class="plot"><svg viewBox="0 0 ${W} ${H}" role="img" tabindex="0" aria-label="Nombre de joueurs sur 24 heures. Pic à ${clock(peak[0])} avec ${peak[1]} joueurs.">
+      ${[0, 1, 2, 3].map(i => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(i * step)}" y2="${y(i * step)}"/><text x="${L - 8}" y="${y(i * step) + 4}" text-anchor="end">${i * step}</text>`).join('')}
+      ${hours.map(t => `<text x="${x(t)}" y="${H - 6}" text-anchor="middle">${new Date(t).getHours()} h</text>`).join('')}
+      <path d="${path}"/><g class="cursor" visibility="hidden"><line y1="${T}" y2="${H - B}"/><circle r="5"/></g></svg><div class="tip" hidden></div></div>
+    <details><summary>Voir les chiffres</summary><table>${points.filter((_, i) => i % 6 === 0).reverse().map(p => `<tr><td class="when">${clock(p[0])}</td><td>${plural(p[1], 'joueur')}</td></tr>`).join('')}</table></details>`;
+  const svg = $('svg', box), cur = $('.cursor', box), tip = $('.tip', box);
+  let at = points.length - 1;
+  const show = i => {
+    at = Math.max(0, Math.min(points.length - 1, i));
+    const [t, v] = points[at], px = x(t);
+    cur.setAttribute('visibility', 'visible');
+    $('line', cur).setAttribute('x1', px); $('line', cur).setAttribute('x2', px);
+    $('circle', cur).setAttribute('cx', px); $('circle', cur).setAttribute('cy', y(v));
+    tip.hidden = false;
+    tip.replaceChildren(Object.assign(document.createElement('b'), { textContent: plural(v, 'joueur') }), ` à ${clock(t)}`);
+    tip.style.left = `${Math.min(80, Math.max(12, px / W * 100))}%`;
+  };
+  const hide = () => { cur.setAttribute('visibility', 'hidden'); tip.hidden = true; };
+  svg.onpointermove = e => {
+    const r = svg.getBoundingClientRect(), t = start + ((e.clientX - r.left) / r.width * W - L) / (W - L - R) * (end - start);
+    show(points.reduce((best, p, i) => (Math.abs(p[0] - t) < Math.abs(points[best][0] - t) ? i : best), 0));
+  };
+  svg.onpointerleave = hide; svg.onblur = hide; svg.onfocus = () => show(at);
+  svg.onkeydown = e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); show(at + d); } };
+}
+
+/* ---------- Actions ---------- */
+
+const saveServer = patch => run(() => call('put', 'servers', { ...byId('servers', serverId), ...patch }));
+const saveConfig = patch => run(() => call('put', 'configs', { ...byId('configs', configId), ...patch }));
+
+async function play(id, force, hunt) {
+  if (launching) return;
+  launching = true; render();
+  try {
+    const r = await call('launch', id, { force, hunt });
+    if (r.running) confirmDialog('FiveM est déjà ouvert', 'Il faut le fermer pour changer de mods et de pseudo.', 'Fermer et jouer', () => { play(id, true, hunt); });
+    else { r.warnings.forEach(w => toast(w, true)); toast('En avant ! FiveM démarre'); }
+  } catch (e) { toast(e.message, true); }
+  launching = false;
+  await refresh();
+}
+
+function pseudoDialog(p, after) {
+  openDialog(`<h2>${p ? 'Modifier le pseudo' : 'Nouveau pseudo'}</h2>
+    <label>Pseudo<input type="text" name="name" maxlength="48" required value="${esc(p?.name)}"></label>
+    <label>Note<input type="text" name="note" maxlength="80" placeholder="Perso police, serveur WL…" value="${esc(p?.note)}"></label>
+    <div class="row foot"><button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn primary">Enregistrer</button></div>`,
+    async f => { const id = await call('put', 'pseudos', { ...p, name: f.get('name'), note: f.get('note') }); await after?.(id); await refresh(); });
+}
+
+function serverDialog(s) {
+  let companion = s?.companion || '';
+  openDialog(`<h2>${s ? 'Modifier le serveur' : 'Ajouter un serveur'}</h2>
+    <label>Adresse<input type="text" name="address" required placeholder="cfx.re/join/abc123 ou 1.2.3.4:30120" value="${esc(s?.address)}"></label>
+    <label>Nom<input type="text" name="name" maxlength="60" placeholder="Laisse vide pour reprendre celui du serveur" value="${esc(s?.name)}"></label>
+    <div class="fields"><label>Dossier<input type="text" name="folder" maxlength="40" list="folders" placeholder="RP, PVP, drift…" value="${esc(s?.folder)}"></label>
+    <datalist id="folders">${[...new Set(state.servers.map(x => x.folder).filter(Boolean))].map(f => `<option value="${esc(f)}">`).join('')}</datalist>
+    <label>Heures de reboot<input type="text" name="reboots" maxlength="200" placeholder="6h, 18h30" value="${esc(s?.reboots)}"></label></div>
+    <label>Texte du statut Discord<input type="text" name="discordText" maxlength="100" placeholder="Patrouille à Los Santos" value="${esc(s?.discordText)}"></label>
+    <label>Lien Discord<input type="text" name="discord" placeholder="https://discord.gg/…" value="${esc(s?.discord)}"></label>
+    <label>Notes<textarea name="note" maxlength="2000" placeholder="Règles, touches, nom du perso…">${esc(s?.note)}</textarea></label>
+    <div>Ouvrir aussi un programme (TeamSpeak, par exemple)<div class="row choices"><button type="button" class="btn" id="comp"></button><button type="button" class="btn quiet" id="compx">Retirer</button></div></div>
+    <div class="row foot">${s ? '<button type="button" class="btn quiet" id="del">Supprimer le serveur</button>' : ''}<button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn primary">Enregistrer</button></div>`,
+    async f => {
+      const address = f.get('address').trim(), discord = f.get('discord').trim();
+      if (discord && !/^https:\/\//i.test(discord)) throw new Error('Le lien Discord doit commencer par https://');
+      let name = f.get('name').trim();
+      if (!name) name = (await call('status', address)).name || address.replace(/^https?:\/\//, '');
+      serverId = await call('put', 'servers', { ...s, address, name: name.slice(0, 60), discord, note: f.get('note'), folder: f.get('folder'), reboots: f.get('reboots'), discordText: f.get('discordText'), companion });
+      await refresh();
+    });
+  const show = () => { $('#comp').textContent = companion ? companion.split(/[\\/]/).pop() : 'Choisir un programme'; $('#compx').hidden = !companion; };
+  show();
+  $('#comp').onclick = async () => { companion = (await call('pickCompanion')) || companion; show(); };
+  $('#compx').onclick = () => { companion = ''; show(); };
+  if (s) $('#del').onclick = () => { $('#dialog').close(); confirmDialog(`Supprimer ${s.name} ?`, 'Son temps de jeu et ses notes seront perdus.', 'Supprimer', () => call('remove', 'servers', s.id)); };
+}
+
+async function importFiles(files) {
+  const c = byId('configs', configId) || state.configs[0];
+  const r = await call('importMods', files);
+  if (r.added.length) {
+    if (c) await call('put', 'configs', { ...c, mods: [...c.mods, ...r.added] });
+    toast(`${plural(r.added.length, 'mod')} ajouté${r.added.length > 1 ? 's' : ''}${c ? ` et activé${r.added.length > 1 ? 's' : ''} dans ${c.name}` : ''}`);
+  }
+  for (const x of r.refused) toast(x.reason === 'doublon' ? `${x.name} est déjà dans ta liste.` : `${x.name} n'est pas un .rpf ou un .asi. Décompresse l'archive d'abord.`, true);
+}
+
+function shareDialog() {
+  openDialog(`<h2>Ajouter avec un code</h2><label>Code de partage<textarea name="code" required placeholder="PLANQUE1.…"></textarea></label>
+    <div class="row foot"><button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn primary">Continuer</button></div>`, async f => {
+    const code = f.get('code'), d = await call('readShare', code);
+    setTimeout(() => confirmDialog(`Ajouter ${d.server.name} ?`,
+      [`Adresse : ${d.server.address}.`, d.config && `La config « ${d.config.name} » sera ajoutée (${configSummary(d.config)}).`, d.missing.length && `Mods à installer toi-même : ${d.missing.join(', ')}.`].filter(Boolean).join(' '),
+      'Ajouter', async () => { serverId = await call('addShare', code); page = 'play'; }));
+  });
+}
+
+async function programsDialog() {
+  const running = await call('programList'), names = new Map(running.map(p => [p.name.toLowerCase(), p]));
+  for (const p of state.programs) if (!names.has(p.toLowerCase())) names.set(p.toLowerCase(), { name: p, memory: 0 });
+  const on = new Set(state.programs.map(p => p.toLowerCase()));
+  const list = [...names.values()].sort((a, b) => b.memory - a.memory);
+  openDialog(`<h2>Programmes à fermer avant de jouer</h2>
+    <p class="muted">Voici ce qui est ouvert en ce moment. Chaque programme peut te demander d'enregistrer avant de se fermer.</p>
+    <div class="switches">${list.map(p => `<label class="line"><input type="checkbox" class="switch" name="p" value="${esc(p.name)}" ${on.has(p.name.toLowerCase()) ? 'checked' : ''}><span>${esc(p.name.replace(/\.exe$/i, ''))} <span class="muted">${p.memory ? size(p.memory) : 'fermé'}</span></span></label>`).join('') || '<p>Aucun programme ouvert à proposer.</p>'}</div>
+    <div class="row foot"><button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn primary">Enregistrer</button></div>`,
+    async f => { await call('setPrograms', f.getAll('p')); if (f.getAll('p').length) await call('setting', 'closePrograms', true); await refresh(); });
+}
+
+function crashDialog(c) {
+  openDialog(`<h2>FiveM a planté</h2><p><b>${esc(c.title || 'Cause non reconnue')}</b></p><p>${esc(c.fix || '')}</p>
+    <div class="row foot"><button type="button" class="btn quiet" data-cancel>Fermer</button><button class="btn primary">${c.hunt ? 'Continuer la recherche' : 'Se reconnecter'}</button></div>`,
+  async () => {
+    if (!c.hunt) { setTimeout(() => play(c.serverId)); return; }
+    await call('huntAnswer', true); page = 'repair'; await refresh();
+  });
+}
+
+const loadServices = async () => { services = null; render(); services = await call('services').catch(() => []); if (page === 'repair' && !busy()) render(); };
+const loadRepair = () => { loadServices(); if (state.rootOk) call('cleanSize').then(n => { cleanSize = n; if (page === 'repair' && !busy()) render(); }, () => {}); };
+const loadGallery = () => run(async () => { gallery = await call('gallery'); });
+const hunt = fn => run(fn);
+
+const actions = {
+  character: id => { characterId = id; render(); },
+  newCharacter: () => run(async () => { characterId = await call('put', 'characters', { name: 'Nouveau personnage', serverId }); }),
+  removeCharacter: () => { const c = byId('characters', characterId); confirmDialog(`Supprimer ${c.name} ?`, 'Son histoire et ses relations seront perdues.', 'Supprimer', () => call('remove', 'characters', c.id)); },
+  addFriend: () => openDialog(`<h2>Ajouter un ami</h2><label>Son nom sur FiveM<input type="text" name="name" maxlength="48" required></label>
+    <div class="row foot"><button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn primary">Ajouter</button></div>`, async f => { await call('put', 'friends', { name: f.get('name') }); await refresh(); }),
+  removeFriend: id => run(() => call('remove', 'friends', id)),
+  openServer: id => { serverId = id; page = 'play'; refresh(); },
+  share: () => run(async () => { await call('share', serverId); toast('Lien et code copiés. Colle-les à tes amis.'); }),
+  addShare: shareDialog,
+  shortcut: () => run(async () => { await call('shortcut', serverId); toast('Raccourci ajouté sur le Bureau'); }),
+  gallery: () => { page = 'gallery'; loadGallery(); },
+  backConfigs: () => { page = 'configs'; render(); },
+  pickShots: i => run(async () => { if (await call('pickShots', state.reshade.presets[i])) gallery = await call('gallery'); }),
+  swapShots: i => run(async () => { await call('swapShots', state.reshade.presets[i]); gallery = await call('gallery'); }),
+  beforeAfter: () => run(async () => { await call('beforeAfter'); toast('C\'est réglé : chaque capture ReShade sera faite sans et avec les effets.'); }),
+  huntStart: () => { const c = $('#huntConfig').value, s = $('#huntServer').value; hunt(() => call('huntStart', c, s)); },
+  huntPlay: () => play(state.hunt.serverId, false, true),
+  huntYes: () => hunt(() => call('huntAnswer', true)),
+  huntNo: () => hunt(() => call('huntAnswer', false)),
+  huntStop: () => hunt(() => call('huntStop', false)),
+  huntRemove: () => hunt(() => call('huntStop', true)),
+  checkServices: loadServices,
+  rockstar: () => call('openLink', 'https://support.rockstargames.com/servicestatus'),
+  report: () => run(async () => { if (await call('report')) toast('Rapport créé, sans tes identifiants ni ton adresse IP'); }),
+  cleanAll: () => confirmDialog('Vider le cache et les crashs ?', `${cleanSize ? `${size(cleanSize)} seront libérés. ` : ''}Les journaux et rapports de crash partent aussi. La prochaine connexion sera plus longue.`, 'Tout vider', async () => { await call('cleanAll'); cleanSize = 0; toast('Cache et crashs vidés'); }),
+  programs: () => run(programsDialog),
+  checkUpdate: () => run(async () => { const v = await call('checkUpdate'); toast(v ? `Planque ${v} est disponible` : 'Tu as la dernière version'); }),
+  installUpdate: () => run(async () => { toast('Mise à jour en cours, Planque va redémarrer'); await call('installUpdate'); }),
+  server: id => { serverId = id; render(); },
+  config: id => { configId = id; render(); },
+  play: () => play(serverId),
+  editServer: id => serverDialog(byId('servers', id)),
+  favorite: () => saveServer({ favorite: !byId('servers', serverId).favorite }),
+  discord: () => call('openLink', byId('servers', serverId).discord),
+  useConfig: id => saveServer({ configId: id || null }),
+  newConfig: () => run(async () => { configId = await call('put', 'configs', { name: 'Nouvelle config', mods: [], reshade: false }); }),
+  copyConfig: () => run(async () => { const c = byId('configs', configId); configId = await call('put', 'configs', { ...c, id: undefined, name: `${c.name} (copie)` }); }),
+  removeConfig: () => { const c = byId('configs', configId); confirmDialog(`Supprimer ${c.name} ?`, 'Les fichiers des mods restent sur ton PC.', 'Supprimer', () => call('remove', 'configs', c.id)); },
+  applyConfig: () => run(async () => { await call('applyConfig', configId); toast(`${byId('configs', configId).name} est en place`); }),
+  importMods: () => run(() => importFiles()),
+  trashMod: id => confirmDialog(`Supprimer ${id.split('/').pop()} ?`, 'Le fichier part à la corbeille et sort de toutes tes configs.', 'Supprimer', () => call('trashMod', id)),
+  editPseudo: id => pseudoDialog(byId('pseudos', id)),
+  removePseudo: id => confirmDialog(`Supprimer ${byId('pseudos', id).name} ?`, 'Les serveurs qui l\'utilisent garderont le pseudo de FiveM.', 'Supprimer', () => call('remove', 'pseudos', id)),
+  pickRoot: () => run(() => call('pickRoot')),
+  folder: id => run(() => call('openFolder', id)),
+  allowReshade: () => run(async () => { await call('allowReshade'); toast('ReShade est autorisé'); }),
+  closeFiveM: () => confirmDialog('Fermer FiveM ?', 'Le jeu se coupe tout de suite, même en pleine partie.', 'Fermer FiveM', async () => { await call('closeFiveM'); toast('FiveM est fermé'); }),
+  exportData: () => run(async () => { if (await call('exportData')) toast('Sauvegarde exportée'); }),
+  importData: () => confirmDialog('Importer une sauvegarde ?', 'Elle remplace tes serveurs, pseudos et configs actuels.', 'Choisir le fichier', async () => { if (await call('importData')) toast('Sauvegarde importée'); })
+};
+const changes = {
+  usePseudo: el => el.value === '+' ? (render(), pseudoDialog(null, id => call('put', 'servers', { ...byId('servers', serverId), pseudoId: id }))) : saveServer({ pseudoId: el.value || null }),
+  toggleMod: el => {
+    const c = byId('configs', configId), rest = c.mods.filter(m => m.toLowerCase() !== el.dataset.id.toLowerCase());
+    saveConfig({ mods: el.checked ? [...rest, el.dataset.id] : rest });
+  },
+  toggleReshade: el => saveConfig({ reshade: el.checked }),
+  preset: el => saveConfig({ preset: el.value || null }),
+  renameConfig: el => saveConfig({ name: el.value.trim() || 'Sans nom' }),
+  notifyServer: el => saveServer({ notify: el.checked }),
+  gfx: el => saveServer({ gfx: el.value || null }),
+  character: el => run(() => call('put', 'characters', { ...byId('characters', characterId), [el.dataset.field]: el.value || null })),
+  setting: el => {
+    const v = el.type === 'checkbox' ? el.checked : ['cleanDays', 'screen'].includes(el.dataset.field) ? (el.value === '' ? null : Number(el.value)) : el.value.trim();
+    run(() => call('setting', el.dataset.field, v));
+  }
+};
+
+$('#nav').onclick = e => { const p = e.target.dataset.page; if (p) { page = p; refresh(); if (p === 'repair') loadRepair(); } };
+$('#update').addEventListener('click', e => { if (e.target.closest('[data-do]')) actions.installUpdate(); });
+$('#page').addEventListener('input', e => { if (e.target.matches('[data-compare]')) setCompare(e.target); });
+$('#page').addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b && !b.disabled) actions[b.dataset.do](b.dataset.id); });
+$('#page').addEventListener('change', e => changes[e.target.dataset.change]?.(e.target));
+
+document.addEventListener('dragover', e => { e.preventDefault(); $('#page').classList.toggle('dropping', !!state?.rootOk); });
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) $('#page').classList.remove('dropping'); });
+document.addEventListener('drop', e => {
+  e.preventDefault();
+  $('#page').classList.remove('dropping');
+  const files = [...e.dataTransfer.files].map(window.planque.pathOf).filter(Boolean);
+  if (files.length) { page = 'configs'; run(() => importFiles(files)); }
+});
+window.addEventListener('focus', () => { if (state && !$('#dialog').open && !document.activeElement?.matches('select,input,textarea')) refresh(); });
+window.planque.onChanged(refresh);
+window.planque.on('open-server', id => actions.openServer(id));
+window.planque.on('crashed', c => refresh().then(() => { if (!$('#dialog').open) crashDialog(c); }));
+window.planque.onAskClose(id => { page = 'play'; serverId = id; play(id); });
+refresh();

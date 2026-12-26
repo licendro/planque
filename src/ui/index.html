@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; img-src 'self' data:">
+<title>Planque</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <span class="brand">Planque</span>
+  <nav id="nav" aria-label="Sections">
+    <button data-page="play">Serveurs</button>
+    <button data-page="configs">Configs et mods</button>
+    <button data-page="characters">Personnages</button>
+    <button data-page="pseudos">Pseudos et amis</button>
+    <button data-page="history">Journal</button>
+    <button data-page="repair">Dépannage</button>
+    <button data-page="settings">Réglages</button>
+  </nav>
+</header>
+<div id="update"></div>
+<main id="page"></main>
+<div id="toasts" role="status" aria-live="polite"></div>
+<dialog id="dialog"></dialog>
+<script src="app.js"></script>
+</body>
+</html>
