@@ -11,7 +11,7 @@ function fakeDll(product, [a, b, d]) {
   return Buffer.concat([Buffer.from('MZ....'), v, Buffer.from('ProductName\0' + product + '\0', 'utf16le')]);
 }
 function setup() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'planque-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orion-'));
   const w = (p, d) => { p = path.join(root, p); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, d); };
   w('FiveM.exe', '');
   w('FiveM.app/CitizenFX.ini', '[Game]\r\nIVPath=C:\\Jeux\\GTAé\r\n');

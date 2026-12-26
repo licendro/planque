@@ -1,20 +1,22 @@
 {
-  "name": "planque",
-  "productName": "Planque",
-  "version": "1.2.0",
-  "description": "Launcher FiveM : serveurs, pseudos, mods et ReShade",
-  "author": "Planque",
+  "name": "orion",
+  "productName": "Orion",
+  "version": "2.0.0",
+  "description": "Launcher FiveM : serveurs, pseudos, mods et ReShade autour d'une planète GTA",
+  "author": "Orion",
   "main": "src/main.js",
   "scripts": {
-    "start": "electron .",
-    "test": "node --test",
-    "dist": "electron-builder --win --x64 --publish never",
+    "scene": "esbuild src/scene/scene.js --bundle --minify --format=iife --outfile=src/ui/scene.js --log-level=warning",
+    "start": "npm run scene && electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "npm run scene && electron-builder --win --x64 --publish never",
     "fiche": "node build/fiche.js"
   },
   "build": {
-    "appId": "app.planque.launcher",
+    "appId": "app.orion.launcher",
     "files": [
-      "src/**/*"
+      "src/**/*",
+      "!src/scene/**"
     ],
     "electronLanguages": [
       "fr",
@@ -27,14 +29,16 @@
       "icon": "build/icon.png"
     },
     "portable": {
-      "artifactName": "Planque-Portable-${version}.${ext}"
+      "artifactName": "Orion.${ext}"
     }
   },
   "devDependencies": {
     "@fontsource/barlow": "^6.0.0",
-    "@fontsource/bodoni-moda": "^6.0.0",
+    "@fontsource/unbounded": "^6.0.0",
     "electron": "^45.8.2",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "three": "^0.188.0"
   },
   "private": true,
   "repository": "github:licendro/planque"

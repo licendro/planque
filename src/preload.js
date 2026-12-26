@@ -1,5 +1,5 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
-contextBridge.exposeInMainWorld('planque', {
+contextBridge.exposeInMainWorld('orion', {
   call: async (method, ...args) => {
     const r = await ipcRenderer.invoke('call', method, ...args);
     if (r.error) throw new Error(r.error);

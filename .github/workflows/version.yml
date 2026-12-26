@@ -29,4 +29,4 @@ jobs:
         run: |
           V="v$(node -p "require('./package.json').version")"
           if gh release view "$V" >/dev/null 2>&1; then echo "$V existe déjà"; exit 0; fi
-          gh release create "$V" dist/Planque-Portable-*.exe dist/latest.json --target "$GITHUB_SHA" --title "Planque ${V#v}" --notes-file NOUVEAUTES.txt
+          gh release create "$V" dist/Orion.exe dist/latest.json --target "$GITHUB_SHA" --title "Orion ${V#v}" --notes-file NOUVEAUTES.txt

@@ -1,12 +1,13 @@
-# Planque
+# Orion
 
 Launcher Windows pour FiveM (version classique, GTA V Legacy) : un pseudo, une config de mods et un réglage ReShade par serveur.
 
 - `src/core.js` : fichiers FiveM, ReShade, pseudo, statut des serveurs (testé par `npm test`)
 - `src/main.js` : fenêtre, lancement du jeu, données
 - `src/ui/` : interface
+- `src/scene/` : la planète 3D (three.js), assemblée dans `src/ui/scene.js` par `npm run scene`
 
-Les mods désactivés sont déplacés dans `FiveM\Planque-reserve`, jamais supprimés. Avant la première modification d'un fichier de FiveM (`CitizenFX.ini`, `ReShade.ini`, `fivem.cfg`), une copie `.planque-original` est gardée à côté.
+Les mods désactivés sont déplacés dans `FiveM\Orion-reserve`, jamais supprimés. Avant la première modification d'un fichier de FiveM (`CitizenFX.ini`, `ReShade.ini`, `fivem.cfg`), une copie `.orion-original` est gardée à côté.
 
     npm install
     npm start        # lancer

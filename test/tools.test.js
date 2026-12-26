@@ -68,11 +68,12 @@ test('recherche du mod : trouve chaque fautif possible', () => {
 
 test('partage : aller-retour et refus', () => {
   const d = { server: { name: 'Été', address: 'cfx.re/join/abc123' } };
+  assert.deepEqual(t.decodeShare(t.encodeShare(d).replace('ORION1', 'PLANQUE1')), d); // anciens codes
   assert.deepEqual(t.decodeShare(`Rejoins-moi ! ${t.encodeShare(d)}\n`), d);
-  for (const bad of ['', 'PLANQUE1.xxxx', t.encodeShare({ server: { address: 'a b' } })]) assert.throws(() => t.decodeShare(bad), /pas valide/);
+  for (const bad of ['', 'ORION1.xxxx', t.encodeShare({ server: { address: 'a b' } })]) assert.throws(() => t.decodeShare(bad), /pas valide/);
 });
 
-test('mise à jour : version, empreinte, origine, remplacement', async () => {
+test('mise à jour : version, empreinte, origine', async () => {
   const body = Buffer.from('nouvel exe'), sha256 = crypto.createHash('sha256').update(body).digest('hex');
   const feed = 'https://maj.test/p/latest.json';
   const f = json => async u => (u === feed ? { ok: true, json: async () => json } : new Response(body));
@@ -83,12 +84,12 @@ test('mise à jour : version, empreinte, origine, remplacement', async () => {
   const d = tmp(), exe = path.join(d, 'P.exe'); fs.writeFileSync(exe, 'vieux');
   await assert.rejects(t.downloadUpdate({ ...u, sha256: 'a'.repeat(64) }, exe + '.new', f(j)), /abîmée/);
   assert.ok(!fs.existsSync(exe + '.new'));
-  await t.downloadUpdate(u, exe + '.new', f(j)); t.swapExe(exe, exe + '.new');
-  assert.equal(fs.readFileSync(exe, 'utf8'), 'nouvel exe'); assert.equal(fs.readFileSync(exe + '.ancien', 'utf8'), 'vieux');
+  await t.downloadUpdate(u, exe + '.new', f(j));
+  assert.equal(fs.readFileSync(exe + '.new', 'utf8'), 'nouvel exe');
 });
 
 test('discord : poignée de main puis activité', async () => {
-  const sock = process.platform === 'win32' ? `\\\\?\\pipe\\planque-test-${process.pid}` : path.join(tmp(), 's'), got = [];
+  const sock = process.platform === 'win32' ? `\\\\?\\pipe\\orion-test-${process.pid}` : path.join(tmp(), 's'), got = [];
   const srv = net.createServer(c => c.on('data', b => { got.push(JSON.parse(b.subarray(8))); c.write('ok'); }));
   await new Promise(r => srv.listen(sock, r));
   const d = new t.Discord(() => sock);

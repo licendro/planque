@@ -1,6 +1,6 @@
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const call = window.planque.call;
+const call = window.orion.call;
 
 let state, page = 'play', serverId = null, configId = null, characterId = null, launching = false;
 let services = null, cleanSize = null, gallery = null;
@@ -59,7 +59,7 @@ const GFX_NAMES = { fps: 'FPS', equilibre: 'Équilibré', beau: 'Beau' };
 const options = (list, current) => list.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(current ?? '') ? 'selected' : ''}>${esc(t)}</option>`).join('');
 const busy = () => $('#dialog').open || document.activeElement?.matches('select, input[type=text], textarea');
 
-window.planque.on('statuses', v => {
+window.orion.on('statuses', v => {
   if (!state) return;
   state.statuses = v;
   charts.clear();
@@ -72,18 +72,28 @@ function render() {
   document.querySelectorAll('#nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.page === (page === 'gallery' ? 'configs' : page)));
   const main = $('#page');
   const scroll = $('.scroll', main)?.scrollTop, focus = document.activeElement?.dataset?.key;
-  main.className = ['play', 'configs', 'characters'].includes(page) ? '' : 'single';
+  main.className = ['play', 'configs', 'characters'].includes(page) ? page : 'single';
   $('#update').innerHTML = updateBar();
   main.innerHTML = { play: playPage, configs: configsPage, characters: charactersPage, pseudos: pseudosPage, history: historyPage, repair: repairPage, gallery: galleryPage, settings: settingsPage }[page]();
   if (scroll && $('.scroll', main)) $('.scroll', main).scrollTop = scroll;
   if (focus) main.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus();
+  syncPlanet();
   afterRender();
+}
+
+// La planète suit la page ouverte, le serveur choisi et la partie en cours.
+function syncPlanet() {
+  document.body.classList.toggle('no-planet', !window.planet || !state.settings.planet);
+  window.planet?.update({
+    servers: state.servers.map(s => ({ id: s.id, universe: s.universe, online: !!statusOf(s)?.online, label: s.name + (statusOf(s)?.online ? `, ${plural(statusOf(s).players, 'joueur')}` : '') })),
+    selected: serverId, page: page === 'play' ? 'play' : 'back', on: state.settings.planet, busy: !!state.playing
+  });
 }
 
 function updateBar() {
   const u = state.update;
   if (!u) return '';
-  return `<p><b>Planque ${esc(u.version)} est ${u.ready ? 'prête' : 'disponible'}.</b> ${esc(u.notes)}</p><button class="btn primary" data-do="installUpdate">Mettre à jour</button>`;
+  return `<p><b>Orion ${esc(u.version)} est ${u.ready ? 'prête' : 'disponible'}.</b> ${esc(u.notes)}</p><button class="btn primary" data-do="installUpdate">Mettre à jour</button>`;
 }
 
 const missingRoot = () => state.rootOk ? '' : `<div class="alert"><p>FiveM est introuvable sur ce PC. Indique le dossier qui contient FiveM.exe.</p><button class="btn" data-do="pickRoot">Choisir le dossier</button></div>`;
@@ -102,7 +112,7 @@ function playPage() {
   const item = s => {
     const st = statusOf(s), p = byId('pseudos', s.pseudoId);
     return `<button class="item" data-do="server" data-id="${s.id}" data-key="s${s.id}" ${s.id === serverId ? 'aria-current="true"' : ''}>
-      <span class="name">${s.favorite ? '<img class="fav" src="cocarde.svg" alt="Favori">' : ''}${esc(s.name)}</span>
+      <span class="name"><i class="star${st?.online ? ' on' : ''}"></i>${esc(s.name)}${s.favorite ? '<svg class="fav" viewBox="0 0 16 16" role="img" aria-label="Favori"><path d="M8 1l2.1 4.6 4.9.6-3.6 3.4.9 5L8 12.2 3.7 14.6l.9-5L1 6.2l4.9-.6z"/></svg>' : ''}</span>
       <span class="count">${st?.online ? `${st.players}/${st.max}` : ''}</span>
       <span class="sub">${st?.friends.length ? `<b class="friend">${esc(st.friends.join(', '))}</b>` : esc([p?.name, byId('configs', s.configId)?.name].filter(Boolean).join(', ') || 'Pseudo et mods inchangés')}</span></button>`;
   };
@@ -145,7 +155,7 @@ function serverDetail() {
   const choice = (id, name, sub) => `<button class="choice" data-do="useConfig" data-id="${id || ''}" data-key="c${id || ''}" aria-pressed="${(s.configId || '') === (id || '')}"><b>${esc(name)}</b><span>${esc(sub)}</span></button>`;
   return `<section class="detail"><div class="scroll">
     ${missingRoot()}
-    <div class="top"><div><h1>${esc(s.name)}</h1><p class="status muted">${esc(statusLine(s))}</p>
+    <div class="top"><div><h1 class="${s.name.length > 22 ? 'long' : ''}">${esc(s.name)}</h1><p class="status muted">${esc(statusLine(s))}</p>
       ${s.reboots ? `<p class="muted">${esc(rebootLine(s))}</p>` : ''}
       ${statusOf(s)?.friends.length ? `<p class="friend">En ligne : ${esc(statusOf(s).friends.join(', '))}</p>` : ''}</div>
       <div class="row">
@@ -156,9 +166,7 @@ function serverDetail() {
       <div class="row links">
         <label class="line"><input type="checkbox" class="switch" data-change="notifyServer" data-key="notify" ${s.notify ? 'checked' : ''}>M'avertir des retours et des reboots</label>
         <button class="btn quiet" data-do="share">Partager</button><button class="btn quiet" data-do="shortcut">Raccourci sur le Bureau</button></div>
-    <div class="standard"><div class="band"></div><div class="cloth"><small>${p ? 'Nom de guerre' : 'Pseudo inchangé'}</small>
-      <strong class="${(p?.name.length || 9) > 14 ? 'long' : ''}">${esc(p?.name || 'FiveM')}</strong>
-      <span class="hint">Cliquer pour changer de pseudo</span></div><div class="band red"></div>
+    <div class="callsign"><h2>Pseudo</h2><strong>${esc(p?.name || 'Celui de FiveM')}</strong><span class="hint">Changer</span>
       <select data-change="usePseudo" data-key="pseudo" aria-label="Pseudo sur ce serveur">
         <option value="">Garder le pseudo de FiveM</option>
         ${state.pseudos.map(x => `<option value="${x.id}" ${x.id === s.pseudoId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
@@ -243,7 +251,7 @@ function charactersPage() {
 
 function historyPage() {
   const list = [...state.history].reverse(), total = list.reduce((n, h) => n + h.seconds, 0);
-  return `<div class="stack wide"><div><h1>Journal</h1><p class="muted">${list.length ? `${plural(list.length, 'partie')}, ${playtime(total) || 'moins d\'une minute de jeu'}` : 'Tes parties lancées depuis Planque apparaîtront ici.'}</p></div>
+  return `<div class="stack wide"><div><h1>Journal</h1><p class="muted">${list.length ? `${plural(list.length, 'partie')}, ${playtime(total) || 'moins d\'une minute de jeu'}` : 'Tes parties lancées depuis Orion apparaîtront ici.'}</p></div>
     ${list.length ? `<table class="log">${list.slice(0, 200).map(h => `<tr><td>${esc(day(h.start))}, ${clock(h.start)}</td><td class="file"><b>${esc(h.name)}</b></td><td class="muted">${esc([h.pseudo, h.config].filter(Boolean).join(', '))}</td>
       <td class="num">${h.crashed ? '<span class="warn">Crash</span> ' : ''}${esc(playtime(h.seconds).replace(' de jeu', '') || '< 1 min')}</td>
       <td>${byId('servers', h.serverId) ? `<button class="btn quiet" data-do="openServer" data-id="${esc(h.serverId)}">Ouvrir</button>` : ''}</td></tr>`).join('')}</table>` : ''}</div>`;
@@ -254,7 +262,7 @@ function huntPanel() {
   if (!h) {
     const ready = state.configs.filter(c => c.mods.length);
     if (!ready.length || !state.servers.length) return '<p class="muted">Il faut au moins une config avec des mods et un serveur enregistré.</p>';
-    return `<p class="muted">Planque lance le jeu avec une moitié des mods, puis la moitié de la moitié, jusqu'à trouver le fautif. Compte 4 à 6 lancements pour 20 mods.</p>
+    return `<p class="muted">Orion lance le jeu avec une moitié des mods, puis la moitié de la moitié, jusqu'à trouver le fautif. Compte 4 à 6 lancements pour 20 mods.</p>
       <div class="row choices"><select class="field" id="huntConfig" aria-label="Config à tester">${options(ready.map(c => [c.id, `${c.name} (${plural(c.mods.length, 'mod')})`]))}</select>
       <select class="field" id="huntServer" aria-label="Serveur pour les tests">${options(sortedServers().map(s => [s.id, s.name]))}</select><button class="btn" data-do="huntStart">Commencer</button></div>`;
   }
@@ -301,7 +309,8 @@ function settingsPage() {
     <div><h2>Dossier de FiveM</h2><p class="${state.rootOk ? 'muted' : 'warn'}">${esc(state.rootOk ? state.root : 'Introuvable')}</p>
       <div class="choices"><button class="btn" data-do="pickRoot">Changer</button><button class="btn" data-do="folder" data-id="mods">Dossier mods</button><button class="btn" data-do="folder" data-id="plugins">Dossier plugins</button><button class="btn" data-do="folder" data-id="reserve">Mods désactivés</button></div></div>
     <div class="switches"><h2>Launcher</h2>
-      ${toggle('minimize', 'Réduire Planque quand le jeu démarre')}
+      ${toggle('planet', 'Afficher la planète 3D (à couper sur un petit PC)')}
+      ${toggle('minimize', 'Réduire Orion quand le jeu démarre')}
       ${toggle('stay', 'Rester près de l\'horloge quand je ferme la fenêtre, pour les alertes et l\'affluence')}
       ${toggle('startup', 'Démarrer avec Windows')}</div>
     <div><h2>Avant de jouer</h2><div class="switches">${toggle('closePrograms', 'Fermer les programmes gourmands')}</div>
@@ -310,7 +319,7 @@ function settingsPage() {
       <label class="line">Écran du jeu<select class="field" data-change="setting" data-field="screen" data-key="screen">${options([['', 'Celui du jeu'], ...state.screens.map((n, i) => [i, n])], state.settings.screen)}</select></label></div></div>
     <div><h2>Statut Discord</h2><p class="muted">${state.discordOn ? 'Ton statut affiche le serveur sur lequel tu joues.' : 'Colle l\'identifiant d\'une application créée sur discord.com/developers pour afficher ton serveur dans ton statut.'}</p>
       <input type="text" data-change="setting" data-field="discordId" data-key="discord" placeholder="Identifiant de l'application" aria-label="Identifiant de l'application Discord" value="${esc(state.settings.discordId)}"></div>
-    <div><h2>Mises à jour</h2><p class="muted">Tu utilises Planque ${esc(state.version)}.${state.updatesOn ? '' : ' Les mises à jour ne sont pas encore reliées à un site.'}</p>
+    <div><h2>Mises à jour</h2><p class="muted">Tu utilises Orion ${esc(state.version)}.${state.updatesOn ? '' : ' Les mises à jour ne sont pas encore reliées à un site.'}</p>
       <div class="switches">${toggle('autoUpdate', 'Installer les mises à jour toutes seules, en quittant')}</div>
       <div class="choices"><button class="btn" data-do="checkUpdate" ${state.updatesOn ? '' : 'disabled'}>Chercher une mise à jour</button></div></div>
     <div><h2>Sauvegarde</h2><p class="muted">Contient tes serveurs, pseudos, personnages et configs. Les fichiers des mods ne sont pas inclus.</p>
@@ -332,14 +341,14 @@ const setCompare = el => { el.previousElementSibling.style.clipPath = `inset(0 $
 
 function drawChart(box, points) {
   if (points.length < 2) {
-    box.innerHTML = '<p class="muted">Planque relève le nombre de joueurs toutes les 10 minutes tant qu\'il est ouvert. La courbe arrive bientôt.</p>';
+    box.innerHTML = '<p class="muted">Orion relève le nombre de joueurs toutes les 10 minutes tant qu\'il est ouvert. La courbe arrive bientôt.</p>';
     return;
   }
   const W = 640, H = 170, L = 44, R = 12, T = 12, B = 26, end = Date.now(), start = end - 24 * 3600000;
   const peak = points.reduce((a, b) => (b[1] > a[1] ? b : a));
   const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000].find(s => s * 3 >= peak[1]) || Math.ceil(peak[1] / 3000) * 1000, max = step * 3;
   const x = t => L + (t - start) / (end - start) * (W - L - R), y = v => H - B - v / max * (H - T - B);
-  // Un trou de plus de 25 min (Planque fermé ou serveur éteint) coupe la ligne.
+  // Un trou de plus de 25 min (Orion fermé ou serveur éteint) coupe la ligne.
   const path = points.map((p, i) => `${i && p[0] - points[i - 1][0] < 25 * 60000 ? 'L' : 'M'}${x(p[0]).toFixed(1)} ${y(p[1]).toFixed(1)}`).join('');
   const hours = [];
   for (const d = new Date(start); d <= end; d.setHours(d.getHours() + 1)) { d.setMinutes(0, 0, 0); if (d > start && d.getHours() % 6 === 0) hours.push(+d); }
@@ -381,7 +390,7 @@ async function play(id, force, hunt) {
   try {
     const r = await call('launch', id, { force, hunt });
     if (r.running) confirmDialog('FiveM est déjà ouvert', 'Il faut le fermer pour changer de mods et de pseudo.', 'Fermer et jouer', () => { play(id, true, hunt); });
-    else { r.warnings.forEach(w => toast(w, true)); toast('En avant ! FiveM démarre'); }
+    else { r.warnings.forEach(w => toast(w, true)); window.planet?.launch(); toast('Décollage ! FiveM démarre'); }
   } catch (e) { toast(e.message, true); }
   launching = false;
   await refresh();
@@ -403,6 +412,7 @@ function serverDialog(s) {
     <div class="fields"><label>Dossier<input type="text" name="folder" maxlength="40" list="folders" placeholder="RP, PVP, drift…" value="${esc(s?.folder)}"></label>
     <datalist id="folders">${[...new Set(state.servers.map(x => x.folder).filter(Boolean))].map(f => `<option value="${esc(f)}">`).join('')}</datalist>
     <label>Heures de reboot<input type="text" name="reboots" maxlength="200" placeholder="6h, 18h30" value="${esc(s?.reboots)}"></label></div>
+    <label>Ville sur la planète<select class="field" name="universe">${options(Object.entries(window.UNIVERSES || {}).map(([k, u]) => [k, u.name]), s?.universe || 'los-santos')}</select></label>
     <label>Texte du statut Discord<input type="text" name="discordText" maxlength="100" placeholder="Patrouille à Los Santos" value="${esc(s?.discordText)}"></label>
     <label>Lien Discord<input type="text" name="discord" placeholder="https://discord.gg/…" value="${esc(s?.discord)}"></label>
     <label>Notes<textarea name="note" maxlength="2000" placeholder="Règles, touches, nom du perso…">${esc(s?.note)}</textarea></label>
@@ -413,7 +423,7 @@ function serverDialog(s) {
       if (discord && !/^https:\/\//i.test(discord)) throw new Error('Le lien Discord doit commencer par https://');
       let name = f.get('name').trim();
       if (!name) name = (await call('status', address)).name || address.replace(/^https?:\/\//, '');
-      serverId = await call('put', 'servers', { ...s, address, name: name.slice(0, 60), discord, note: f.get('note'), folder: f.get('folder'), reboots: f.get('reboots'), discordText: f.get('discordText'), companion });
+      serverId = await call('put', 'servers', { ...s, address, name: name.slice(0, 60), discord, note: f.get('note'), folder: f.get('folder'), universe: f.get('universe'), reboots: f.get('reboots'), discordText: f.get('discordText'), companion });
       await refresh();
     });
   const show = () => { $('#comp').textContent = companion ? companion.split(/[\\/]/).pop() : 'Choisir un programme'; $('#compx').hidden = !companion; };
@@ -434,7 +444,7 @@ async function importFiles(files) {
 }
 
 function shareDialog() {
-  openDialog(`<h2>Ajouter avec un code</h2><label>Code de partage<textarea name="code" required placeholder="PLANQUE1.…"></textarea></label>
+  openDialog(`<h2>Ajouter avec un code</h2><label>Code de partage<textarea name="code" required placeholder="ORION1.…"></textarea></label>
     <div class="row foot"><button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn primary">Continuer</button></div>`, async f => {
     const code = f.get('code'), d = await call('readShare', code);
     setTimeout(() => confirmDialog(`Ajouter ${d.server.name} ?`,
@@ -496,8 +506,8 @@ const actions = {
   report: () => run(async () => { if (await call('report')) toast('Rapport créé, sans tes identifiants ni ton adresse IP'); }),
   cleanAll: () => confirmDialog('Vider le cache et les crashs ?', `${cleanSize ? `${size(cleanSize)} seront libérés. ` : ''}Les journaux et rapports de crash partent aussi. La prochaine connexion sera plus longue.`, 'Tout vider', async () => { await call('cleanAll'); cleanSize = 0; toast('Cache et crashs vidés'); }),
   programs: () => run(programsDialog),
-  checkUpdate: () => run(async () => { const v = await call('checkUpdate'); toast(v ? `Planque ${v} est disponible` : 'Tu as la dernière version'); }),
-  installUpdate: () => run(async () => { toast('Mise à jour en cours, Planque va redémarrer'); await call('installUpdate'); }),
+  checkUpdate: () => run(async () => { const v = await call('checkUpdate'); toast(v ? `Orion ${v} est disponible` : 'Tu as la dernière version'); }),
+  installUpdate: () => run(async () => { toast('Mise à jour en cours, Orion va redémarrer'); await call('installUpdate'); }),
   server: id => { serverId = id; render(); },
   config: id => { configId = id; render(); },
   play: () => play(serverId),
@@ -549,12 +559,13 @@ document.addEventListener('dragleave', e => { if (!e.relatedTarget) $('#page').c
 document.addEventListener('drop', e => {
   e.preventDefault();
   $('#page').classList.remove('dropping');
-  const files = [...e.dataTransfer.files].map(window.planque.pathOf).filter(Boolean);
+  const files = [...e.dataTransfer.files].map(window.orion.pathOf).filter(Boolean);
   if (files.length) { page = 'configs'; run(() => importFiles(files)); }
 });
 window.addEventListener('focus', () => { if (state && !$('#dialog').open && !document.activeElement?.matches('select,input,textarea')) refresh(); });
-window.planque.onChanged(refresh);
-window.planque.on('open-server', id => actions.openServer(id));
-window.planque.on('crashed', c => refresh().then(() => { if (!$('#dialog').open) crashDialog(c); }));
-window.planque.onAskClose(id => { page = 'play'; serverId = id; play(id); });
+window.planet?.onSelect(id => actions.server(id));
+window.orion.onChanged(refresh);
+window.orion.on('open-server', id => actions.openServer(id));
+window.orion.on('crashed', c => refresh().then(() => { if (!$('#dialog').open) crashDialog(c); }));
+window.orion.onAskClose(id => { page = 'play'; serverId = id; play(id); });
 refresh();

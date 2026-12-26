@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
+const { spawn } = require('child_process');
 const crypto = require('crypto');
 const core = require('./core');
 
@@ -182,10 +183,10 @@ function huntAnswer(h, crashed) {
 
 /* ---------- Partage ---------- */
 
-const SHARE = 'PLANQUE1.';
+const SHARE = 'ORION1.';
 const encodeShare = data => SHARE + Buffer.from(JSON.stringify(data)).toString('base64url');
 function decodeShare(text) {
-  const m = String(text || '').match(/PLANQUE1\.([\w-]{4,20000})/);
+  const m = String(text || '').match(/(?:ORION1|PLANQUE1)\.([\w-]{4,20000})/);
   try {
     const d = JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8'));
     if (!core.parseAddress(d.server.address)) throw new Error();
@@ -197,8 +198,8 @@ function decodeShare(text) {
 
 // Ni Cfx.re ni Rockstar ne publient d'état lisible par un programme : on vérifie nous-mêmes que les sites répondent.
 const SERVICES = [
-  ['Liste des serveurs FiveM', 'https://frontend.cfx-services.net/api/servers/single/planque'],
-  ['Connexion par lien cfx.re', 'https://cfx.re/join/planque']
+  ['Liste des serveurs FiveM', 'https://frontend.cfx-services.net/api/servers/single/orion'],
+  ['Connexion par lien cfx.re', 'https://cfx.re/join/orion']
 ];
 const serviceStatus = (fetchImpl = fetch) => Promise.all(SERVICES.map(async ([name, url]) => {
   const started = Date.now();
@@ -244,12 +245,24 @@ async function downloadUpdate(update, dest, fetchImpl = fetch) {
   } catch (e) { out.destroy(); fs.rmSync(dest, { force: true }); throw e; }
 }
 
-// Windows laisse renommer un exe en cours d'exécution : l'ancien s'écarte, le nouveau prend sa place.
-function swapExe(exe, fresh) {
-  const old = exe + '.ancien';
-  fs.rmSync(old, { force: true });
-  fs.renameSync(exe, old);
-  try { fs.renameSync(fresh, exe); } catch (e) { fs.renameSync(old, exe); throw e; }
+// Windows verrouille un exe tant qu'il tourne. Un petit assistant attend donc sa fermeture,
+// met le nouveau à la place d'un seul coup, puis rouvre le launcher si on le demande.
+// Les chemins passent par l'environnement : aucun caractère spécial ne peut casser la commande.
+const SWAP = `
+$e = $env:ORION_EXE; $n = $env:ORION_NOUVEAU; $a = "$e.ancien"
+for ($i = 0; $i -lt 120; $i++) {
+  try { [IO.File]::Replace($n, $e, $a); break } catch { Start-Sleep -Milliseconds 500 }
+}
+Remove-Item -LiteralPath $a -Force -ErrorAction SilentlyContinue
+if ($env:ORION_ROUVRIR -eq '1') { $env:ORION_ROUVRIR = $null; Start-Process -FilePath $e }`;
+function swapWhenClosed(exe, fresh, reopen) {
+  // Sans les variables de l'exe portable, le nouveau croirait être déjà déballé.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('PORTABLE_')));
+  Object.assign(env, { ORION_EXE: exe, ORION_NOUVEAU: fresh, ORION_ROUVRIR: reopen ? '1' : '0' });
+  const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const p = spawn(shell, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', SWAP], { cwd: path.dirname(exe), env, stdio: 'ignore', detached: true, windowsHide: true });
+  p.on('error', () => {});
+  p.unref();
 }
 
 /* ---------- Discord ---------- */
@@ -287,5 +300,5 @@ class Discord {
 
 module.exports = {
   GFX, gfxFile, captureGfx, applyGfx, setTags, parseTimes, nextReboot, findFriends, explainLog, listCrashes, crashedSince, clearCrashes,
-  lastLog, readEnd, redact, huntStart, huntAnswer, encodeShare, decodeShare, serviceStatus, newer, checkUpdate, downloadUpdate, swapExe, Discord
+  lastLog, readEnd, redact, huntStart, huntAnswer, encodeShare, decodeShare, serviceStatus, newer, checkUpdate, downloadUpdate, swapWhenClosed, Discord
 };

@@ -22,10 +22,11 @@ if (!app.requestSingleInstanceLock()) app.quit();
 
 /* ---------- Données ---------- */
 
-const dataFile = () => path.join(app.getPath('userData'), 'planque.json');
+const dataFile = () => path.join(app.getPath('userData'), 'orion.json');
 const id = () => crypto.randomUUID();
 const oneOf = (v, list, def) => (list.includes(v) ? v : def);
 
+const UNIVERSES = ['los-santos', 'vice-city', 'liberty-city', 'las-venturas', 'san-fierro', 'north-yankton', 'cayo-perico'];
 const PROGRAM = /^[\w .()+-]{1,80}\.exe$/i;
 
 function normalize(d) {
@@ -41,7 +42,7 @@ function normalize(d) {
   const servers = arr(d.servers).map(s => ({
     id: str(s.id) || id(), name: str(s.name, 60) || 'Serveur', address: str(s.address),
     pseudoId: has(pseudos, s.pseudoId), configId: has(configs, s.configId),
-    note: str(s.note, 2000), folder: str(s.folder, 40).trim(), gfx: oneOf(s.gfx, Object.keys(tools.GFX), null),
+    note: str(s.note, 2000), folder: str(s.folder, 40).trim(), gfx: oneOf(s.gfx, Object.keys(tools.GFX), null), universe: oneOf(s.universe, UNIVERSES, UNIVERSES[0]),
     notify: !!s.notify, reboots: tools.parseTimes(str(s.reboots, 200)).join(', '), discordText: str(s.discordText, 100), discord: str(s.discord), companion: str(s.companion, 1000),
     favorite: !!s.favorite, seconds: Number(s.seconds) || 0, lastPlayed: Number(s.lastPlayed) || 0
   })).filter(s => core.parseAddress(s.address));
@@ -63,7 +64,7 @@ function normalize(d) {
     gfxActive: oneOf(d.gfxActive, Object.keys(tools.GFX), null),
     hunt: huntServer && huntConfig && Array.isArray(d.hunt.state?.suspects) ? d.hunt : null,
     settings: {
-      minimize: st.minimize !== false, stay: st.stay !== false, stayTold: !!st.stayTold, autoUpdate: st.autoUpdate !== false, closePrograms: !!st.closePrograms,
+      minimize: st.minimize !== false, planet: st.planet !== false, stay: st.stay !== false, stayTold: !!st.stayTold, autoUpdate: st.autoUpdate !== false, closePrograms: !!st.closePrograms,
       startup: !!st.startup, relaunch: oneOf(st.relaunch, ['off', 'ask', 'auto'], 'ask'), cleanDays: oneOf(st.cleanDays, [0, 3, 7, 14, 30], 0),
       lastClean: Number(st.lastClean) || 0, screen: Number.isInteger(st.screen) && st.screen >= 0 && st.screen < 8 ? st.screen : null,
       discordId: /^\d{15,22}$/.test(st.discordId || '') ? st.discordId : ''
@@ -71,7 +72,18 @@ function normalize(d) {
   };
 }
 
+// Orion s'appelait Planque : au premier lancement, on reprend les données de l'ancien nom.
+function adoptOldData() {
+  const old = path.join(app.getPath('appData'), 'Planque');
+  if (fs.existsSync(dataFile()) || !fs.existsSync(path.join(old, 'planque.json'))) return;
+  fs.mkdirSync(app.getPath('userData'), { recursive: true });
+  for (const [from, to] of [['affluence.json', 'affluence.json'], ['galerie', 'galerie'], ['planque.json', 'orion.json']]) {
+    if (fs.existsSync(path.join(old, from))) fs.cpSync(path.join(old, from), path.join(app.getPath('userData'), to), { recursive: true });
+  }
+}
+
 function load() {
+  adoptOldData();
   let raw = {};
   try {
     raw = JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
@@ -80,6 +92,7 @@ function load() {
   }
   data = normalize(raw);
   if (!core.resolveRoot(data.root)) data.root = core.detectRoot();
+  if (data.root) try { core.adoptOldParking(data.root); } catch { /* dossier occupé : on réessaiera au prochain démarrage */ }
   seedConfigs();
 }
 
@@ -330,9 +343,9 @@ function launchFromOutside(serverId) {
   launch(serverId).then(r => {
     if (r.running) { win.show(); win.webContents.send('ask-close', serverId); } else {
       win.webContents.send('changed');
-      if (r.warnings.length) notify('Planque', r.warnings.join('\n'), serverId);
+      if (r.warnings.length) notify('Orion', r.warnings.join('\n'), serverId);
     }
-  }, err => dialog.showErrorBox('Planque', err.message));
+  }, err => dialog.showErrorBox('Orion', err.message));
 }
 const serverFromArgs = argv => argv.map(a => a.match(/^--serveur=([\w-]{8,64})$/)?.[1]).find(Boolean) || null;
 
@@ -386,7 +399,7 @@ async function buildReport() {
   const gpu = await app.getGPUInfo('basic').then(g => g.gpuDevice?.map(d => `${d.vendorId?.toString(16)}:${d.deviceId?.toString(16)} pilote ${d.driverVersion || '?'}`).join(', '), () => '?');
   const mods = core.listMods(root).filter(m => m.active);
   const lines = [
-    `Rapport Planque ${app.getVersion()}, ${new Date().toLocaleString('fr-FR')}`,
+    `Rapport Orion ${app.getVersion()}, ${new Date().toLocaleString('fr-FR')}`,
     `Windows : ${os.version()} ${os.release()}`, `Processeur : ${os.cpus()[0]?.model}`, `Mémoire : ${Math.round(os.totalmem() / 1e9)} Go`, `Carte graphique : ${gpu}`,
     `ReShade : ${rs.installed ? `${rs.version || '?'} ${rs.active ? 'activé' : 'désactivé'}` : 'absent'}`,
     `Profil graphique : ${data.gfxActive || 'réglages du jeu'}`,
@@ -447,10 +460,10 @@ const api = {
     if (!s) throw new Error('Ce serveur n\'existe plus.');
     // Ni pseudo, ni notes, ni programme : seulement ce qui sert à rejoindre.
     const code = tools.encodeShare({
-      server: { name: s.name, address: s.address, discord: s.discord, reboots: s.reboots, gfx: s.gfx },
+      server: { name: s.name, address: s.address, discord: s.discord, reboots: s.reboots, gfx: s.gfx, universe: s.universe },
       config: c && { name: c.name, mods: c.mods, reshade: c.reshade, preset: c.preset }
     });
-    clipboard.writeText(`${s.name}\n${s.address}\nCode à coller dans Planque :\n${code}`);
+    clipboard.writeText(`${s.name}\n${s.address}\nCode à coller dans Orion :\n${code}`);
   },
   readShare(text) {
     const d = tools.decodeShare(text), have = new Set(core.resolveRoot(data.root) ? core.listMods(data.root).map(m => m.id.toLowerCase()) : []);
@@ -474,7 +487,7 @@ const api = {
     { windowsHide: true, timeout: 15000 }, (_e, o) => r(o)));
     let list = [];
     try { list = [].concat(JSON.parse(out)); } catch { /* aucun programme lisible */ }
-    const keep = /^(explorer|planque|fivem.*|steam.*|gta.*|playgtav|rockstar.*|launcher|socialclub.*|epicgames.*|textinputhost|applicationframehost|systemsettings|shellexperiencehost|taskmgr)$/i;
+    const keep = /^(explorer|orion.*|planque.*|fivem.*|steam.*|gta.*|playgtav|rockstar.*|launcher|socialclub.*|epicgames.*|textinputhost|applicationframehost|systemsettings|shellexperiencehost|taskmgr)$/i;
     return list.filter(p => p && !keep.test(p.name)).map(p => ({ name: `${p.name}.exe`, memory: Number(p.memory) || 0 })).filter(p => PROGRAM.test(p.name));
   },
   setPrograms(list) { data = normalize({ ...data, programs: list }); save(); },
@@ -546,11 +559,8 @@ const api = {
     const found = await findUpdate();
     if (!found && !update?.ready) throw new Error('Tu as déjà la dernière version.');
     if (!update.ready) await fetchUpdate(found);
-    try { tools.swapExe(EXE, EXE + '.nouveau'); } catch { throw new Error('Impossible de remplacer l\'exe. Déplace Planque dans un dossier à toi, comme Documents, puis réessaie.'); }
+    tools.swapWhenClosed(EXE, EXE + '.nouveau', true);
     update.installed = true;
-    app.releaseSingleInstanceLock();
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('PORTABLE_')));
-    spawn(EXE, [], { detached: true, stdio: 'ignore', env }).unref();
     quitting = true;
     app.quit();
   },
@@ -568,6 +578,7 @@ const api = {
     const root = core.resolveRoot(r.filePaths[0]);
     if (!root) throw new Error('Pas de FiveM.exe ni de FiveM.app dans ce dossier.');
     data.root = root;
+    core.adoptOldParking(root);
     seedConfigs();
     save();
     return true;
@@ -607,7 +618,7 @@ const api = {
     if (/^https:\/\//i.test(url)) shell.openExternal(url);
   },
   async exportData() {
-    const r = await dialog.showSaveDialog(win, { defaultPath: 'planque-sauvegarde.json', filters: [{ name: 'Sauvegarde', extensions: ['json'] }] });
+    const r = await dialog.showSaveDialog(win, { defaultPath: 'orion-sauvegarde.json', filters: [{ name: 'Sauvegarde', extensions: ['json'] }] });
     if (r.canceled) return false;
     fs.writeFileSync(r.filePath, JSON.stringify(data, null, 2));
     return true;
@@ -616,8 +627,8 @@ const api = {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Sauvegarde', extensions: ['json'] }] });
     if (r.canceled) return false;
     let raw;
-    try { raw = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')); } catch { throw new Error('Ce fichier n\'est pas une sauvegarde Planque.'); }
-    if (!Array.isArray(raw?.servers)) throw new Error('Ce fichier n\'est pas une sauvegarde Planque.');
+    try { raw = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')); } catch { throw new Error('Ce fichier n\'est pas une sauvegarde d\'Orion.'); }
+    if (!Array.isArray(raw?.servers)) throw new Error('Ce fichier n\'est pas une sauvegarde d\'Orion.');
     // Une sauvegarde peut venir de quelqu'un d'autre : elle ne choisit ni le dossier ni les programmes à ouvrir.
     raw.servers = raw.servers.map(s => ({ ...s, companion: '' }));
     raw.programs = [];
@@ -642,7 +653,7 @@ function buildTray() {
   if (!tray) return;
   const servers = [...data.servers].sort((a, b) => b.favorite - a.favorite || b.lastPlayed - a.lastPlayed).slice(0, 10);
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Ouvrir Planque', click: () => win.show() },
+    { label: 'Ouvrir Orion', click: () => win.show() },
     { type: 'separator' },
     ...servers.map(s => ({
       label: `Jouer sur ${s.name.replace(/&/g, '&&')}`,
@@ -657,8 +668,8 @@ app.whenReady().then(() => {
   load();
   Menu.setApplicationMenu(null);
   win = new BrowserWindow({
-    width: 1180, height: 760, minWidth: 900, minHeight: 620, show: false,
-    backgroundColor: '#1a2a5a', icon: icon(), title: 'Planque',
+    width: 1280, height: 800, minWidth: 1040, minHeight: 640, show: false,
+    backgroundColor: '#050813', icon: icon(), title: 'Orion',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true }
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -675,12 +686,12 @@ app.whenReady().then(() => {
     if (!data.settings.stayTold) {
       data.settings.stayTold = true;
       save();
-      notify('Planque reste ouvert', 'Il surveille tes serveurs depuis l\'icône près de l\'horloge.');
+      notify('Orion reste ouvert', 'Il surveille tes serveurs depuis l\'icône près de l\'horloge.');
     }
   });
   win.loadFile(path.join(__dirname, 'ui', 'index.html'));
   tray = new Tray(icon().resize({ width: 16, height: 16 }));
-  tray.setToolTip('Planque');
+  tray.setToolTip('Orion');
   tray.on('click', () => win.show());
   buildTray();
   tray.on('balloon-click', () => { win.show(); if (balloonServer) win.webContents.send('open-server', balloonServer); });
@@ -690,7 +701,8 @@ app.whenReady().then(() => {
   setInterval(reminders, 30000);
   autoClean();
   setInterval(autoClean, 3600000);
-  if (EXE) setTimeout(() => fs.rm(EXE + '.ancien', { force: true }, () => {}), 15000);
+  // Réécrit à chaque démarrage : l'exe a pu être déplacé ou renommé.
+  if (EXE && data.settings.startup) app.setLoginItemSettings({ openAtLogin: true, path: EXE, args: ['--discret'] });
   autoUpdate();
   setInterval(autoUpdate, 6 * 3600000);
 });
@@ -704,6 +716,6 @@ app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', () => {
   discord.clear();
   // Une mise à jour déjà téléchargée s'installe en quittant.
-  if (update?.ready && !update.installed) try { tools.swapExe(EXE, EXE + '.nouveau'); } catch { /* on réessaiera au prochain démarrage */ }
+  if (update?.ready && !update.installed) tools.swapWhenClosed(EXE, EXE + '.nouveau', false);
 });
 app.on('window-all-closed', () => app.quit());

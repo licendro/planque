@@ -4,7 +4,7 @@ const path = require('path');
 
 const GRAPHICS_DLLS = ['d3d8.dll', 'd3d9.dll', 'd3d10.dll', 'd3d10_1.dll', 'd3d11.dll', 'dxgi.dll'];
 const MOD_EXT = { '.rpf': 'mods', '.asi': 'plugins' };
-const PARKING = 'Planque-reserve'; // à côté de FiveM.app : même disque, donc déplacements instantanés
+const PARKING = 'Orion-reserve'; // à côté de FiveM.app : même disque, donc déplacements instantanés
 
 const exists = p => fs.existsSync(p);
 const listFiles = dir => exists(dir)
@@ -29,6 +29,11 @@ function detectRoot(env = process.env) {
 
 const activeDir = (root, kind) => path.join(root, 'FiveM.app', kind);
 const parkedDir = (root, kind) => path.join(root, PARKING, kind);
+// Orion s'appelait Planque : les mods désactivés suivent le nouveau nom.
+function adoptOldParking(root) {
+  const old = path.join(root, 'Planque-reserve'), now = path.join(root, PARKING);
+  if (exists(old) && !exists(now)) fs.renameSync(old, now);
+}
 
 /* ---------- DLL graphiques ---------- */
 
@@ -92,8 +97,8 @@ function setIni(text, section, key, value) {
 
 // Garde une copie de l'original la première fois, puis écrit d'un seul coup.
 function safeWrite(file, text, encoding) {
-  if (exists(file) && !exists(file + '.planque-original')) fs.copyFileSync(file, file + '.planque-original');
-  const tmp = file + '.planque-tmp';
+  if (exists(file) && !exists(file + '.orion-original') && !exists(file + '.planque-original')) fs.copyFileSync(file, file + '.orion-original');
+  const tmp = file + '.orion-tmp';
   fs.writeFileSync(tmp, text, encoding);
   fs.renameSync(tmp, file);
 }
@@ -376,7 +381,7 @@ async function clearCache(root) {
 }
 
 module.exports = {
-  PARKING, resolveRoot, detectRoot, activeDir, parkedDir, inspectDll, getIni, setIni, hashString, reshadeAck,
+  PARKING, adoptOldParking, resolveRoot, detectRoot, activeDir, parkedDir, inspectDll, getIni, setIni, hashString, reshadeAck,
   reshadeState, acknowledgeReshade, setPreset, enableBeforeShot, listMods, applyConfig, importMods, modPath, cleanName,
   safeWrite, setNickname, parseAddress, connectUrl, serverStatus, cacheSize, clearCache, citizenIni
 };
