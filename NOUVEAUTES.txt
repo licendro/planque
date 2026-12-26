@@ -1,1 +1,1 @@
-« FiveM d'origine » garde maintenant tes propres mods : il retire le pack et remet tes fichiers, ton ENB et ton ReShade comme avant.
+« FiveM d'origine » garde maintenant tes propres mods. Orion te prévient si FiveM ne s'est pas ouvert, ne le lance plus deux fois, ne compte plus la veille du PC comme du temps de jeu et ne perd plus un texte en cours de saisie.

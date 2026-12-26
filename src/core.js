@@ -327,7 +327,7 @@ function setNickname(name, appData = process.env.APPDATA) {
 // Renvoie { type: 'cfx' | 'direct', target } ou null.
 function parseAddress(input) {
   let s = String(input || '').trim().replace(/^connect\s+/i, '').replace(/^"|"$/g, '');
-  s = s.replace(/^fivem:\/\/connect\//i, '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  s = s.replace(/^fivem:\/\/connect\//i, '').replace(/^https?:\/\//i, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
   const cfx = s.match(/^(?:www\.)?cfx\.re\/join\/([a-z0-9]{4,12})$/i) || s.match(/^([a-z0-9]{6,10})$/i);
   if (cfx) return { type: 'cfx', target: cfx[1].toLowerCase() };
   const direct = s.match(/^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/i);

@@ -168,3 +168,14 @@ test('FiveM d\'origine : mods déjà rangés par une version plus ancienne', () 
   p.applyConfig(r, original, loose);
   assert.deepEqual(photo(r), before);
 });
+
+test('pack : dossier du pack effacé à la main, FiveM se remet quand même d\'aplomb', async () => {
+  const r = fivem(), m = await p.importPack(r, [pack()]);
+  p.applyConfig(r, { mods: [], enb: true, reshade: true, pack: m.id });
+  fs.rmSync(path.join(r, 'Orion-packs', m.id), { recursive: true });
+  fs.writeFileSync(path.join(r, 'FiveM.app/citizen/common/data/visualsettings.dat'), 'nouvelle version de FiveM');
+  p.applyConfig(r, original);
+  assert.equal(read(r, 'citizen/common/data/visualsettings.dat'), 'nouvelle version de FiveM');
+  assert.ok(has(r, 'mods/main.rpf') && !has(r, 'mods/routes.rpf')); assert.equal(read(r, 'plugins/enbseries.ini'), 'vieux réglage');
+  assert.equal(p.activePack(r), null);
+});

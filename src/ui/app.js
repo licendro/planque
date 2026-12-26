@@ -738,7 +738,10 @@ document.addEventListener('drop', e => {
 });
 window.addEventListener('focus', () => { if (state && !$('#dialog').open && !document.activeElement?.matches('select,input,textarea')) refresh(); });
 window.planet?.onSelect(id => actions.server(id));
-window.orion.onChanged(refresh);
+// Redessiner pendant une saisie effacerait le texte pas encore enregistré : on attend la fin.
+let owed = false;
+window.orion.onChanged(() => { if (document.activeElement?.matches('#page input[type=text], #page textarea')) owed = true; else refresh(); });
+$('#page').addEventListener('focusout', () => { if (owed) setTimeout(() => { owed = false; refresh(); }); });
 window.orion.on('open-server', id => actions.openServer(id));
 window.orion.on('crashed', c => refresh().then(() => { if (!$('#dialog').open) crashDialog(c); }));
 window.orion.onAskClose(id => { page = 'play'; serverId = id; play(id); });

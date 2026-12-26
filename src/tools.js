@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const { spawnSync } = require('child_process');
+const { pipeline } = require('stream/promises');
 const crypto = require('crypto');
 const core = require('./core');
 
@@ -63,6 +64,11 @@ function applyGfx({ profile, perso, screen }, file = gfxFile()) {
   if (next !== xml) core.safeWrite(file, next, 'utf8');
   return true;
 }
+
+/* ---------- Temps de jeu ---------- */
+
+// Un long silence veut dire que le PC était en veille : ce temps-là n'est pas joué.
+const playedSeconds = (last, now) => (now - last > 60000 || now < last ? 0 : Math.round((now - last) / 1000));
 
 /* ---------- Horaires de reboot ---------- */
 
@@ -234,15 +240,16 @@ async function downloadUpdate(update, dest, fetchImpl = fetch) {
   const r = await fetchImpl(update.url, { signal: AbortSignal.timeout(15 * 60000) });
   if (!r.ok) throw new Error('Le téléchargement de la mise à jour a échoué.');
   const hash = crypto.createHash('sha256');
-  const out = fs.createWriteStream(dest);
   try {
-    for await (const chunk of r.body) {
-      hash.update(chunk);
-      if (!out.write(chunk)) await new Promise((ok, ko) => { out.once('drain', ok); out.once('error', ko); });
-    }
-    await new Promise((ok, ko) => { out.once('error', ko); out.end(ok); });
+    // pipeline rattrape aussi les erreurs du disque : dossier protégé, plus de place…
+    await pipeline(r.body, async function* (body) { for await (const chunk of body) { hash.update(chunk); yield chunk; } }, fs.createWriteStream(dest));
     if (hash.digest('hex') !== update.sha256) throw new Error('La mise à jour téléchargée est abîmée. Elle n\'a pas été installée.');
-  } catch (e) { out.destroy(); fs.rmSync(dest, { force: true }); throw e; }
+  } catch (e) {
+    fs.rmSync(dest, { force: true });
+    if (['EPERM', 'EACCES', 'EROFS', 'ENOENT'].includes(e.code)) throw new Error('Orion ne peut pas écrire dans son dossier. Déplace Orion.exe ailleurs, par exemple sur le Bureau.');
+    if (e.code === 'ENOSPC') throw new Error('Il n\'y a plus assez de place sur le disque pour la mise à jour.');
+    throw e;
+  }
 }
 
 // Windows verrouille un exe tant qu'il tourne. Un petit assistant attend donc sa fermeture,
@@ -298,6 +305,6 @@ class Discord {
 }
 
 module.exports = {
-  GFX, gfxFile, captureGfx, applyGfx, setTags, parseTimes, nextReboot, findFriends, explainLog, listCrashes, crashedSince, clearCrashes,
+  GFX, playedSeconds, gfxFile, captureGfx, applyGfx, setTags, parseTimes, nextReboot, findFriends, explainLog, listCrashes, crashedSince, clearCrashes,
   lastLog, readEnd, redact, huntStart, huntAnswer, encodeShare, decodeShare, serviceStatus, newer, checkUpdate, downloadUpdate, swapWhenClosed, Discord
 };

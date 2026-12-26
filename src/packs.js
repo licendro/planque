@@ -183,7 +183,7 @@ function release(root) {
     if (f.to.startsWith('citizen/')) {
       // Copié, jamais déplacé. Si le fichier a changé depuis, FiveM s'est mis à jour : sa version est la bonne.
       const there = fs.existsSync(target);
-      const ours = there && (stamp(target) === f.stamp || (saved && fs.statSync(target).size === fs.statSync(mine).size));
+      const ours = there && (stamp(target) === f.stamp || (saved && fs.existsSync(mine) && fs.statSync(target).size === fs.statSync(mine).size));
       if (ours) fs.rmSync(target);
       if (saved) { if (ours || !there) moveInto(original, target); else fs.rmSync(original); }
     } else {

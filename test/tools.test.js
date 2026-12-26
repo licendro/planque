@@ -112,3 +112,15 @@ test('mise à jour : un exe en cours d\'exécution est remplacé après sa ferme
   const log = path.join(os.tmpdir(), 'orion-maj.log');
   assert.equal(fs.statSync(exe).size, size, fs.existsSync(log) ? fs.readFileSync(log, 'utf16le') : 'assistant jamais démarré');
 });
+
+test('mise à jour : un dossier protégé donne un message clair', async () => {
+  const body = (async function* () { for (let i = 0; i < 3; i++) { await new Promise(r => setTimeout(r, 20)); yield Buffer.alloc(10); } })();
+  const dest = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'orion-')), 'absent', 'Orion.exe');
+  await assert.rejects(t.downloadUpdate({ url: 'x', sha256: '0' }, dest, async () => ({ ok: true, body })), /ne peut pas écrire/);
+});
+
+test('temps de jeu : la veille du PC ne compte pas', () => {
+  assert.equal(t.playedSeconds(0, 15000), 15);
+  assert.equal(t.playedSeconds(0, 8 * 3600000), 0);
+  assert.equal(t.playedSeconds(5000, 0), 0);
+});

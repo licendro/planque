@@ -206,9 +206,10 @@ function sample() {
   fs.writeFile(statsFile(), JSON.stringify(stats), () => {});
 }
 
-let monitoring = false;
+let monitoring = false, again = false;
 async function monitor() {
-  if (monitoring) return;
+  // Un serveur ajouté pendant une vérification n'attend pas la suivante.
+  if (monitoring) { again = true; return; }
   monitoring = true;
   try {
     const servers = [...data.servers];
@@ -230,7 +231,10 @@ async function monitor() {
     });
     sample();
     win?.webContents.send('statuses', publicStatuses());
-  } finally { monitoring = false; }
+  } finally {
+    monitoring = false;
+    if (again) { again = false; monitor(); }
+  }
 }
 
 const reminded = new Set();
@@ -258,7 +262,7 @@ async function tick() {
   if (running) {
     const server = data.servers.find(s => s.id === session.serverId);
     if (server && session.seen) {
-      const more = Math.round((now - session.last) / 1000);
+      const more = tools.playedSeconds(session.last, now);
       server.seconds += more;
       const entry = data.history.find(h => h.start === session.start);
       if (entry) entry.seconds += more;
@@ -279,6 +283,7 @@ function endSession() {
   save();
   if (data.settings.minimize) win?.show();
   win?.webContents.send('changed');
+  if (!s.seen && !crashed) return notify('FiveM ne s\'est pas ouvert', 'Ouvre FiveM une fois sans Orion. S\'il démarre, réessaie depuis Orion.', s.serverId);
   if (!crashed) return;
   const mode = s.hunt ? 'ask' : data.settings.relaunch;
   if (mode === 'auto' && s.retries < 2) {
@@ -323,7 +328,15 @@ function openFiveM(root, url) {
   });
 }
 
-async function launch(serverId, { force = false, retries = 0, hunt = false } = {}) {
+// Un seul lancement à la fois : deux clics rapprochés ouvriraient FiveM deux fois.
+let launching = false;
+async function launch(serverId, options) {
+  if (launching) throw new Error('Un lancement est déjà en cours.');
+  launching = true;
+  try { return await prepareAndOpen(serverId, options); } finally { launching = false; }
+}
+
+async function prepareAndOpen(serverId, { force = false, retries = 0, hunt = false } = {}) {
   const root = needRoot();
   const server = data.servers.find(s => s.id === serverId);
   if (!server) throw new Error('Ce serveur n\'existe plus.');
@@ -350,7 +363,9 @@ async function launch(serverId, { force = false, retries = 0, hunt = false } = {
   await openFiveM(root, url);
   waiting = null;
   const start = Date.now();
-  server.lastPlayed = start;
+  // Les données ont pu être remplacées pendant l'attente.
+  const live = data.servers.find(s => s.id === serverId);
+  if (live) live.lastPlayed = start;
   session = { serverId, start, last: start, misses: 0, seen: false, retries, hunt };
   data.history.push({ serverId, name: server.name, pseudo: pseudo?.name || '', config: hunt ? 'Recherche de mod' : setup?.name || '', start, seconds: 0, crashed: false });
   data.history = data.history.slice(-500);
@@ -382,6 +397,7 @@ async function checkWaiting() {
 
 // Lancement depuis l'icône ou un raccourci du Bureau.
 function launchFromOutside(serverId) {
+  if (launching) return;
   launch(serverId).then(r => {
     if (r.running) { win.show(); win.webContents.send('ask-close', serverId); } else {
       win.webContents.send('changed');
@@ -527,8 +543,10 @@ const api = {
   },
   addShare(text) {
     const { server, config: cfg } = api.readShare(text);
-    if (cfg) { cfg.id = id(); data.configs.push(cfg); }
-    const s = { ...server, id: id(), configId: cfg?.id || null, seconds: 0, lastPlayed: 0, favorite: false };
+    // « FiveM d'origine » existe déjà ici : inutile d'en ajouter un deuxième.
+    const same = cfg?.original && data.configs.find(c => c.original);
+    if (cfg && !same) { cfg.id = id(); data.configs.push(cfg); }
+    const s = { ...server, id: id(), configId: (same || cfg)?.id || null, seconds: 0, lastPlayed: 0, favorite: false };
     data.servers.push(s);
     save();
     monitor();
