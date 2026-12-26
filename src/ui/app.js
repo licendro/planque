@@ -87,6 +87,7 @@ window.addEventListener('blur', letGo);
 function render() {
   late = pressed;
   if (pressed) return;
+  document.documentElement.dataset.accent = state.settings.accent;
   document.querySelectorAll('#nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.page === (page === 'gallery' ? 'configs' : page)));
   const main = $('#page');
   const scroll = $('.scroll', main)?.scrollTop, focus = document.activeElement?.dataset?.key;
@@ -104,7 +105,7 @@ function syncPlanet() {
   document.body.classList.toggle('no-planet', !window.planet || !state.settings.planet);
   window.planet?.update({
     servers: state.servers.map(s => ({ id: s.id, universe: s.universe, online: !!statusOf(s)?.online, label: s.name + (statusOf(s)?.online ? `, ${plural(statusOf(s).players, 'joueur')}` : '') })),
-    selected: serverId, page: page === 'play' ? 'play' : 'back', on: state.settings.planet, busy: !!state.playing
+    selected: serverId, page: page === 'play' ? 'play' : 'back', on: state.settings.planet, busy: !!state.playing, sky: state.settings.sky, quality: state.settings.quality
   });
 }
 
@@ -132,13 +133,23 @@ function enbAlert(c) {
   return clash ? `<div class="alert"><p>ENB et ReShade utilisent tous les deux d3d11.dll : un seul des deux marchera. Orion peut renommer celui de ReShade en dxgi.dll.</p><button class="btn" data-do="separateReshade">Les faire marcher ensemble</button></div>` : '';
 }
 
+// Le logo du serveur, ou ses initiales sur la couleur de sa ville
+const broken = new Set(); // images qui n'ont pas pu être chargées
+document.addEventListener('error', e => { if (e.target.matches?.('.logo, .banner')) { broken.add(e.target.getAttribute('src')); render(); } }, true);
+const logo = s => {
+  const icon = statusOf(s)?.icon;
+  if (icon && !broken.has(icon)) return `<img class="logo" src="${esc(icon)}" alt="">`;
+  const letters = s.name.replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+  return `<span class="logo" data-city="${s.universe}" aria-hidden="true">${esc(letters || '?')}</span>`;
+};
+
 function playPage() {
   const servers = sortedServers();
   if (!byId('servers', serverId)) serverId = servers[0]?.id || null;
   const item = s => {
     const st = statusOf(s), p = byId('pseudos', s.pseudoId);
     return `<button class="item" data-do="server" data-id="${s.id}" data-key="s${s.id}" ${s.id === serverId ? 'aria-current="true"' : ''}>
-      <span class="name"><i class="star${st?.online ? ' on' : ''}"></i>${esc(s.name)}${s.favorite ? '<svg class="fav" viewBox="0 0 16 16" role="img" aria-label="Favori"><path d="M8 1l2.1 4.6 4.9.6-3.6 3.4.9 5L8 12.2 3.7 14.6l.9-5L1 6.2l4.9-.6z"/></svg>' : ''}</span>
+      ${logo(s)}<span class="name"><i class="star${st?.online ? ' on' : ''}"></i>${esc(s.name)}${s.favorite ? '<svg class="fav" viewBox="0 0 16 16" role="img" aria-label="Favori"><path d="M8 1l2.1 4.6 4.9.6-3.6 3.4.9 5L8 12.2 3.7 14.6l.9-5L1 6.2l4.9-.6z"/></svg>' : ''}</span>
       <span class="count">${st?.online ? `${st.players}/${st.max}` : ''}</span>
       <span class="sub">${st?.friends.length ? `<b class="friend">${esc(st.friends.join(', '))}</b>` : esc([p?.name, byId('configs', s.configId)?.name].filter(Boolean).join(', ') || 'Pseudo et pack inchangés')}</span></button>`;
   };
@@ -173,20 +184,39 @@ function pureAlert(s, c) {
     : 'Ce serveur limite les fichiers modifiés : une partie de ton pack peut être ignorée ou te bloquer à la connexion.'}</p></div>`;
 }
 
+function crowd(s) {
+  const st = statusOf(s);
+  if (state.waiting === s.id) return `<div class="wait"><p><b>${st?.online ? 'J\'attends une place.' : 'J\'attends que le serveur réponde.'}</b> FiveM se lancera tout seul.</p><button class="btn" data-do="stopWait" data-key="wait">Arrêter</button></div>`;
+  if (!st) return '';
+  const full = st.online && st.max && st.players >= st.max;
+  const bar = st.online && st.max ? `<div class="crowd"><progress max="${st.max}" value="${Math.min(st.players, st.max)}" aria-label="Places prises"></progress>${st.listed ? '<button class="btn quiet" data-do="players" data-key="players">Voir les joueurs</button>' : ''}</div>` : '';
+  return bar + (full || !st.online ? `<div class="wait"><p>${full ? 'Le serveur est plein.' : ''}</p><button class="btn" data-do="wait" data-key="wait" ${state.rootOk && !state.playing ? '' : 'disabled'}>${full ? 'Attendre une place' : 'Jouer dès qu\'il répond'}</button></div>` : '');
+}
+
+// Premier démarrage : trois étapes, cochées au fur et à mesure
+function welcome() {
+  const step = (done, title, text, button) => `<li class="${done ? 'done' : ''}"><div><b>${title}</b><p class="muted">${text}</p></div>${done ? '<span class="ok">Fait</span>' : button}</li>`;
+  return `<section class="detail"><div class="scroll"><div><h1>Prêt à décoller</h1><p class="muted">Trois étapes, et tu n'auras plus qu'à cliquer sur Jouer.</p></div><ol class="steps">
+    ${step(state.rootOk, 'Trouver FiveM', state.rootOk ? esc(state.root) : 'Indique le dossier qui contient FiveM.exe.', '<button class="btn" data-do="pickRoot">Choisir</button>')}
+    ${step(state.pseudos.length, 'Choisir un pseudo', state.pseudos.length ? esc(state.pseudos[0].name) : 'Tu pourras en changer selon le serveur.', '<button class="btn" data-do="editPseudo">Ajouter un pseudo</button>')}
+    ${step(false, 'Ajouter un serveur', 'Avec son lien cfx.re ou son adresse IP.', '<button class="btn primary" data-do="editServer">Ajouter un serveur</button>')}</ol>
+    <p class="muted">Un ami utilise déjà Orion ? Demande-lui son code de partage, puis clique à gauche sur Coller un code de partage.</p></div></section>`;
+}
+
 function serverDetail() {
   const s = byId('servers', serverId);
-  if (!s) return `<section class="detail"><div class="empty">${missingRoot()}<h1>Aucun serveur enregistré</h1><p class="muted">Ajoute ton premier serveur avec son lien cfx.re ou son IP. Tu choisiras ensuite le pseudo et le pack graphique à utiliser dessus.</p><button class="btn primary" data-do="editServer">Ajouter un serveur</button></div></section>`;
+  if (!s) return welcome();
   const p = byId('pseudos', s.pseudoId), c = byId('configs', s.configId);
-  const playing = state.playing === s.id;
+  const playing = state.playing === s.id, banner = statusOf(s)?.banner;
   const choice = (id, name, sub) => `<button class="choice" data-do="useConfig" data-id="${id || ''}" data-key="c${id || ''}" aria-pressed="${(s.configId || '') === (id || '')}"><b>${esc(name)}</b><span>${esc(sub)}</span></button>`;
   return `<section class="detail"><div class="scroll">
-    ${missingRoot()}
-    <div class="top"><div><h1 class="${s.name.length > 22 ? 'long' : ''}">${esc(s.name)}</h1><p class="status muted">${esc(statusLine(s))}</p>
-      ${s.reboots ? `<p class="muted">${esc(rebootLine(s))}</p>` : ''}
+    ${missingRoot()}${banner && !broken.has(banner) ? `<img class="banner" src="${esc(banner)}" alt="">` : ''}
+    <div class="top"><div class="title">${logo(s)}<div><h1 class="${s.name.length > 22 ? 'long' : ''}">${esc(s.name)}</h1><p class="status muted">${esc(statusLine(s))}</p></div></div><div>
+      ${crowd(s)}${s.reboots ? `<p class="muted">${esc(rebootLine(s))}</p>` : ''}
       ${statusOf(s)?.friends.length ? `<p class="friend">En ligne : ${esc(statusOf(s).friends.join(', '))}</p>` : ''}</div>
       <div class="row">
         <button class="btn quiet" data-do="favorite" data-key="fav">${s.favorite ? 'Retirer des favoris' : 'Mettre en favori'}</button>
-        ${s.discord ? '<button class="btn quiet" data-do="discord">Discord</button>' : ''}
+        ${s.discord || statusOf(s)?.discord ? '<button class="btn quiet" data-do="discord">Discord</button>' : ''}
         <button class="btn" data-do="editServer" data-id="${s.id}">Modifier</button>
       </div></div>
       <div class="row links">
@@ -259,7 +289,7 @@ function pseudosPage() {
       const on = state.servers.filter(s => statusOf(s)?.friends.includes(f.name)).map(s => s.name).join(', ');
       return `<tr><td class="file"><b>${esc(f.name)}</b><br><span class="${on ? 'friend' : 'muted'}">${esc(on ? `Sur ${on}` : 'Pas vu sur tes serveurs')}</span></td><td><button class="btn quiet" data-do="removeFriend" data-id="${f.id}">Retirer</button></td></tr>`;
     }).join('')}</table>` : ''}
-    <p class="muted">Écris le nom qu'ils utilisent sur FiveM. Tu es prévenu quand ils arrivent sur un de tes serveurs, sauf si le serveur masque sa liste de joueurs.</p>
+    <p class="muted">Écris le nom qu'ils utilisent sur FiveM. Tu es prévenu quand ils arrivent sur un de tes serveurs, sauf si les noms sont masqués. FiveM les masque sur les liens cfx.re : si tu connais l'adresse IP du serveur, utilise-la à la place.</p>
     <div><button class="btn" data-do="addFriend">Ajouter un ami</button></div></div>`;
 }
 
@@ -279,9 +309,27 @@ function charactersPage() {
   </div><div class="go"><p class="muted">Tout est enregistré automatiquement</p><button class="btn quiet" data-do="removeCharacter">Supprimer la fiche</button></div></section>`;
 }
 
+// Temps de jeu des 14 derniers jours et serveurs les plus joués
+function timePanel() {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const days = Array.from({ length: 14 }, (_, i) => { const d = new Date(start); d.setDate(d.getDate() - 13 + i); return { d, key: d.toDateString(), n: 0 }; });
+  for (const h of state.history) { const x = days.find(v => v.key === new Date(h.start).toDateString()); if (x) x.n += h.seconds; }
+  const total = days.reduce((n, x) => n + x.n, 0), week = days.slice(7).reduce((n, x) => n + x.n, 0);
+  if (total < 60) return '';
+  const top = Math.max(1, Math.ceil(Math.max(...days.map(x => x.n)) / 3600)), W = 640, H = 170, B = 26, L = 44, slot = (W - L) / 14, y = n => H - B - n / 3600 / top * (H - B - 12);
+  const label = n => playtime(n).replace(' de jeu', '') || (n ? 'moins d\'une minute' : 'pas joué');
+  const served = [...state.servers].filter(s => s.seconds >= 60).sort((a, b) => b.seconds - a.seconds).slice(0, 5);
+  return `<div class="time"><div><h2>14 derniers jours</h2><p class="muted">${week >= 60 ? `${label(week)} sur les 7 derniers jours` : 'Pas joué ces 7 derniers jours'}</p>
+    <div class="plot bars"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Temps de jeu par jour. ${esc(days.map(x => `${day(+x.d)} : ${label(x.n)}`).join('. '))}">
+      ${[0, top].map(v => `<line class="grid" x1="${L}" x2="${W}" y1="${y(v * 3600)}" y2="${y(v * 3600)}"/><text x="${L - 8}" y="${y(v * 3600) + 4}" text-anchor="end">${v} h</text>`).join('')}
+      ${days.map((x, i) => { const cx = L + slot * i + slot / 2, h = H - B - y(x.n); return `<g data-tip="${esc(`${day(+x.d)} : ${label(x.n)}`)}" data-at="${(cx / W * 100).toFixed(1)}"><rect class="hit" x="${L + slot * i}" y="0" width="${slot}" height="${H}"/>${x.n ? `<path class="bar" d="M${cx - 12} ${H - B}v${-Math.max(1, h - 4)}q0 -4 4 -4h16q4 0 4 4v${Math.max(1, h - 4)}z"/>` : ''}${i % 2 ? `<text x="${cx}" y="${H - 6}" text-anchor="middle">${x.d.getDate()}/${x.d.getMonth() + 1}</text>` : ''}</g>`; }).join('')}
+    </svg><div class="tip" hidden></div></div></div>
+    ${served.length ? `<div><h2>Serveurs les plus joués</h2><ul class="tops">${served.map(s => `<li>${logo(s)}<span>${esc(s.name)}</span><span class="muted">${label(s.seconds)}</span><progress max="${served[0].seconds}" value="${s.seconds}" aria-hidden="true"></progress></li>`).join('')}</ul></div>` : ''}</div>`;
+}
+
 function historyPage() {
   const list = [...state.history].reverse(), total = list.reduce((n, h) => n + h.seconds, 0);
-  return `<div class="stack wide"><div><h1>Journal</h1><p class="muted">${list.length ? `${plural(list.length, 'partie')}, ${playtime(total) || 'moins d\'une minute de jeu'}` : 'Tes parties lancées depuis Orion apparaîtront ici.'}</p></div>
+  return `<div class="stack wide"><div><h1>Journal</h1><p class="muted">${list.length ? `${plural(list.length, 'partie')}, ${playtime(total) || 'moins d\'une minute de jeu'}` : 'Tes parties lancées depuis Orion apparaîtront ici.'}</p></div>${timePanel()}
     ${list.length ? `<table class="log">${list.slice(0, 200).map(h => `<tr><td>${esc(day(h.start))}, ${clock(h.start)}</td><td class="file"><b>${esc(h.name)}</b></td><td class="muted">${esc([h.pseudo, h.config].filter(Boolean).join(', '))}</td>
       <td class="num">${h.crashed ? '<span class="warn">Crash</span> ' : ''}${esc(playtime(h.seconds).replace(' de jeu', '') || '< 1 min')}</td>
       <td>${byId('servers', h.serverId) ? `<button class="btn quiet" data-do="openServer" data-id="${esc(h.serverId)}">Ouvrir</button>` : ''}</td></tr>`).join('')}</table>` : ''}</div>`;
@@ -338,6 +386,9 @@ function settingsPage() {
   return `<div class="stack"><h1>Réglages</h1>
     <div><h2>Dossier de FiveM</h2><p class="${state.rootOk ? 'muted' : 'warn'}">${esc(state.rootOk ? state.root : 'Introuvable')}</p>
       <div class="choices"><button class="btn" data-do="pickRoot">Changer</button><button class="btn" data-do="folder" data-id="mods">Dossier mods</button><button class="btn" data-do="folder" data-id="plugins">Dossier plugins</button><button class="btn" data-do="folder" data-id="reserve">Mods désactivés</button></div></div>
+    <div><h2>Couleur</h2><div class="row choices">${[['betelgeuse', 'Bételgeuse'], ['rigel', 'Rigel'], ['nebuleuse', 'Nébuleuse'], ['aurore', 'Aurore']].map(([k, n]) => `<button class="swatch" data-do="accent" data-id="${k}" data-key="a${k}" data-accent="${k}" aria-pressed="${state.settings.accent === k}"><i></i>${n}</button>`).join('')}</div></div>
+    <div><h2>Planète</h2><div class="row choices"><label class="line">Ciel<select class="field" data-change="setting" data-field="sky" data-key="sky">${options([['heure', 'Suit l\'heure du PC'], ['jour', 'Toujours le jour'], ['couchant', 'Toujours le coucher de soleil'], ['nuit', 'Toujours la nuit']], state.settings.sky)}</select></label>
+      <label class="line">Qualité<select class="field" data-change="setting" data-field="quality" data-key="quality">${options([['belle', 'Belle, avec les ombres'], ['legere', 'Légère, pour un petit PC']], state.settings.quality)}</select></label></div></div>
     <div class="switches"><h2>Launcher</h2>
       ${toggle('planet', 'Afficher la planète 3D (à couper sur un petit PC)')}
       ${toggle('minimize', 'Réduire Orion quand le jeu démarre')}
@@ -420,10 +471,64 @@ async function play(id, force, hunt) {
   try {
     const r = await call('launch', id, { force, hunt });
     if (r.running) confirmDialog('FiveM est déjà ouvert', 'Il faut le fermer pour changer de pack et de pseudo.', 'Fermer et jouer', () => { play(id, true, hunt); });
-    else { r.warnings.forEach(w => toast(w, true)); window.planet?.launch(); toast('Décollage ! FiveM démarre'); }
+    else { r.warnings.forEach(w => toast(w, true)); window.planet?.launch(); takeoff(byId('servers', id), r.steps); }
   } catch (e) { toast(e.message, true); }
   launching = false;
   await refresh();
+}
+
+function takeoff(s, steps) {
+  const el = $('#takeoff');
+  el.innerHTML = `${logo(s)}<strong>${esc(s.name)}</strong><p>${steps.map(x => `<span>${esc(x)}</span>`).join('')}<span>FiveM s'ouvre</span></p>`;
+  el.hidden = false;
+  clearTimeout(takeoff.timer);
+  takeoff.timer = setTimeout(() => { el.hidden = true; }, 4200);
+}
+
+async function playersDialog() {
+  const s = byId('servers', serverId), names = await call('players', s.id);
+  if (!names.length) return toast('Ce serveur ne donne plus sa liste de joueurs.', true);
+  const row = n => `<li><span>${esc(n)}</span>${state.friends.some(f => n.toLowerCase().includes(f.name.toLowerCase())) ? '<span class="friend">Ami</span>' : `<button type="button" class="btn quiet" data-friend="${esc(n)}">Ajouter en ami</button>`}</li>`;
+  openDialog(`<h2>${plural(names.length, 'joueur')} sur ${esc(s.name)}</h2><input type="text" id="who" placeholder="Chercher un nom" aria-label="Chercher un nom"><ul class="people"></ul>
+    <div class="row foot"><button class="btn">Fermer</button></div>`, async () => {});
+  const list = $('.people'), show = () => {
+    const q = $('#who').value.trim().toLowerCase(), found = names.filter(n => n.toLowerCase().includes(q));
+    list.innerHTML = found.map(row).join('') || '<li class="muted">Personne avec ce nom.</li>';
+  };
+  $('#who').oninput = show; show();
+  list.onclick = async e => {
+    const n = e.target.dataset.friend;
+    if (!n) return;
+    try { await call('put', 'friends', { name: n.slice(0, 48) }); state = await call('state'); show(); toast(`${n} est dans tes amis`); } catch (err) { toast(err.message, true); }
+  };
+}
+
+// Ctrl K : tout faire au clavier
+function findDialog() {
+  if (!state || $('#dialog').open) return;
+  const go = p => () => $(`#nav [data-page="${p}"]`).click();
+  const items = [
+    ...sortedServers().map(s => ({ text: `Jouer sur ${s.name}`, side: statusOf(s)?.online ? `${statusOf(s).players}/${statusOf(s).max}` : '', off: !state.rootOk, run: () => { page = 'play'; serverId = s.id; render(); play(s.id); } })),
+    ...sortedServers().map(s => ({ text: `Ouvrir ${s.name}`, run: () => actions.openServer(s.id) })),
+    ...state.configs.map(c => ({ text: `Pack ${c.name}`, side: configSummary(c), run: () => { page = 'configs'; configId = c.id; refresh(); } })),
+    ...[...document.querySelectorAll('#nav button')].map(b => ({ text: b.textContent, side: 'Page', run: go(b.dataset.page) })),
+    { text: 'Ajouter un serveur', run: () => serverDialog() }, { text: 'Coller un code de partage', run: shareDialog },
+    { text: 'Vider le cache et les crashs', off: !state.rootOk, run: () => actions.cleanAll() }, { text: 'Chercher une mise à jour', off: !state.updatesOn, run: () => actions.checkUpdate() },
+    { text: 'Forcer la fermeture de FiveM', run: () => actions.closeFiveM() }
+  ].filter(x => !x.off);
+  const plain = t => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  let found = items, at = 0;
+  // L'action part après la fermeture : elle peut ouvrir sa propre fenêtre.
+  const choose = i => { const x = found[i]; if (!x) return; $('#dialog').close(); setTimeout(x.run); };
+  openDialog(`<input type="text" id="q" role="combobox" aria-expanded="true" aria-controls="found" aria-label="Rechercher" placeholder="Un serveur, un pack, une action…" autocomplete="off"><ul id="found" role="listbox"></ul>`, async () => { choose(at); return false; });
+  const show = () => {
+    $('#found').innerHTML = found.slice(0, 9).map((x, i) => `<li role="option" id="o${i}" data-i="${i}" aria-selected="${i === at}"><span>${esc(x.text)}</span><span class="muted">${esc(x.side)}</span></li>`).join('') || '<li class="muted">Rien trouvé.</li>';
+    $('#q').setAttribute('aria-activedescendant', `o${at}`);
+  };
+  $('#q').oninput = e => { const w = plain(e.target.value).split(/\s+/).filter(Boolean); found = items.filter(x => w.every(k => plain(x.text).includes(k))); at = 0; show(); };
+  $('#q').onkeydown = e => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key], n = Math.min(9, found.length); if (d && n) { e.preventDefault(); at = (at + d + n) % n; show(); } };
+  $('#found').onclick = e => { const li = e.target.closest('[data-i]'); if (li) choose(Number(li.dataset.i)); };
+  show();
 }
 
 function pseudoDialog(p, after) {
@@ -541,6 +646,10 @@ const actions = {
   share: () => run(async () => { await call('share', serverId); toast('Lien et code copiés. Colle-les à tes amis.'); }),
   addShare: shareDialog,
   shortcut: () => run(async () => { await call('shortcut', serverId); toast('Raccourci ajouté sur le Bureau'); }),
+  accent: k => run(() => call('setting', 'accent', k)),
+  players: () => run(playersDialog),
+  wait: () => run(async () => { await call('wait', serverId); toast('C\'est noté. Laisse Orion ouvert, il s\'occupe du reste.'); }),
+  stopWait: () => run(() => call('wait', null)),
   gallery: () => { page = 'gallery'; loadGallery(); },
   backConfigs: () => { page = 'configs'; render(); },
   pickShots: i => run(async () => { if (await call('pickShots', presetsOf(byId('configs', configId))[i])) gallery = await call('gallery'); }),
@@ -564,7 +673,7 @@ const actions = {
   play: () => play(serverId),
   editServer: id => serverDialog(byId('servers', id)),
   favorite: () => saveServer({ favorite: !byId('servers', serverId).favorite }),
-  discord: () => call('openLink', byId('servers', serverId).discord),
+  discord: () => { const s = byId('servers', serverId); call('openLink', s.discord || statusOf(s).discord); },
   useConfig: id => saveServer({ configId: id || null }),
   newConfig: () => run(async () => { configId = await call('put', 'configs', { name: 'Nouveau pack', mods: [], reshade: false, enb: true }); }),
   copyConfig: () => run(async () => { const c = byId('configs', configId); configId = await call('put', 'configs', { ...c, id: undefined, name: `${c.name} (copie)` }); }),
@@ -608,6 +717,15 @@ $('#update').addEventListener('click', e => { if (e.target.closest('[data-do]'))
 $('#page').addEventListener('input', e => { if (e.target.matches('[data-compare]')) setCompare(e.target); });
 $('#page').addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b && !b.disabled) actions[b.dataset.do](b.dataset.id); });
 $('#page').addEventListener('change', e => changes[e.target.dataset.change]?.(e.target));
+
+$('#page').addEventListener('pointerover', e => {
+  const g = e.target.closest?.('[data-tip]'), tip = $('.bars .tip');
+  if (!tip) return;
+  tip.hidden = !g;
+  if (g) { tip.textContent = g.dataset.tip; tip.style.left = `${Math.min(86, Math.max(14, g.dataset.at))}%`; }
+});
+$('#find').onclick = findDialog;
+document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); findDialog(); } });
 
 document.addEventListener('dragover', e => { e.preventDefault(); $('#page').classList.toggle('dropping', !!state?.rootOk); });
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) $('#page').classList.remove('dropping'); });

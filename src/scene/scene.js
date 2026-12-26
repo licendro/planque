@@ -33,6 +33,22 @@ function sky() {
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: 1.7, sizeAttenuation: false, vertexColors: true, transparent: true, depthWrite: false })));
 
+  // Voile de nébuleuse peint une seule fois, avec du bruit superposé
+  const W = 384, H = 216, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const cx = cv.getContext('2d'), img = cx.createImageData(W, H), grid = Array.from({ length: 4096 }, () => Math.random());
+  const noise = (x, y) => { const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v), g2 = (p, q) => grid[(p & 63) + (q & 63) * 64]; return (g2(i, j) * (1 - a) + g2(i + 1, j) * a) * (1 - b) + (g2(i, j + 1) * (1 - a) + g2(i + 1, j + 1) * a) * b; };
+  const fbm = (x, y) => noise(x, y) * 0.5 + noise(x * 2.1, y * 2.1) * 0.27 + noise(x * 4.3, y * 4.3) * 0.15 + noise(x * 8.7, y * 8.7) * 0.08;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = x / W, v = y / H, band = Math.exp(-(((v - 0.86 + u * 0.72) / 0.3) ** 2)), d = Math.max(0, fbm(u * 6, v * 4) + band * 0.42 - 0.62) * 1.9, warm = fbm(u * 4 + 9, v * 3 + 4), k = (x + y * W) * 4;
+    img.data[k] = d * (60 + warm * 190); img.data[k + 1] = d * (62 + (1 - warm) * 60); img.data[k + 2] = d * (170 + (1 - warm) * 90); img.data[k + 3] = 255;
+  }
+  cx.putImageData(img, 0, 0);
+  const veil = new THREE.CanvasTexture(cv); veil.colorSpace = THREE.SRGBColorSpace;
+  const haze = new THREE.Mesh(new THREE.PlaneGeometry(110, 62), new THREE.MeshBasicMaterial({ map: veil, transparent: true, opacity: 0.38, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+  haze.position.z = -60; haze.renderOrder = -1; g.add(haze);
+  const shooting = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 5, 1.7, 0], 3)).setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 0, 0, 0], 3)), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  shooting.position.z = -44; shooting.visible = false; g.add(shooting);
+
   const orion = new THREE.Group(), at = ([ra, dec]) => new THREE.Vector3((5.58 - ra) * 15 * 0.5, dec * 0.5, 0), tex = glow('#ffffff', 'rgba(255,255,255,.35)');
   for (const s of Object.values(ORION)) {
     const p = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color: s[3], transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
@@ -47,7 +63,7 @@ function sky() {
   orion.position.z = -42;
   orion.rotation.z = 0.25;
   g.add(orion);
-  return { group: g, orion };
+  return { group: g, orion, shooting };
 }
 
 function moon() {
@@ -73,9 +89,44 @@ function start(canvas, labels) {
   globe.add(w.world, w.plane.orbit);
   scene.add(stars.group, globe, w.atmosphere, lune);
   const sun = new THREE.DirectionalLight('#ffd0a4', 3.3), back = new THREE.DirectionalLight('#6f7dff', 0.8);
-  sun.position.set(-4, 1.5, 1.7); back.position.set(3, 0.5, 0.6);
-  scene.add(sun, back, new THREE.HemisphereLight('#8fb0ff', '#1a1030', 0.8));
-  w.atmosphere.material.uniforms.sun.value.copy(sun.position).normalize();
+  const fill = new THREE.HemisphereLight('#8fb0ff', '#1a1030', 0.8);
+  back.position.set(3, 0.5, 0.6);
+  scene.add(sun, back, fill);
+  sun.castShadow = true;
+  Object.assign(sun.shadow.camera, { left: -1.4, right: 1.4, top: 1.4, bottom: -1.4, near: 1, far: 9 });
+  sun.shadow.bias = -0.0012; sun.shadow.normalBias = 0.006;
+  renderer.shadowMap.type = THREE.PCFShadowMap; renderer.shadowMap.autoUpdate = false;
+
+  /* Ciel : la lumière suit l'heure du PC, ou celle choisie dans les réglages */
+  const SKIES = {
+    jour: { sun: [-2.6, 3, 3.2], color: '#fff1dc', power: 3.3, fill: 1.05, back: 0.4, night: 0 },
+    couchant: { sun: [-4, 1.5, 1.7], color: '#ffc391', power: 3.4, fill: 0.75, back: 0.9, night: 0.35 },
+    nuit: { sun: [-3.4, 2.6, 2], color: '#8fb0ff', power: 0.95, fill: 0.42, back: 0.55, night: 1 }
+  };
+  const skyNow = () => { const h = new Date().getHours(); return h >= 21 || h < 6 ? 'nuit' : h < 9 || h >= 17 ? 'couchant' : 'jour'; };
+  let skyMode = 'heure', high = null, light = null, slow = 0, tired = false;
+  const tint = new THREE.Color();
+  function setSky(ease) {
+    const t = SKIES[SKIES[skyMode] ? skyMode : skyNow()], k = light ? ease : 1;
+    light ||= { p: new THREE.Vector3(...t.sun), color: new THREE.Color(t.color), power: t.power, fill: t.fill, back: t.back, night: t.night };
+    if (k < 1 && Math.abs(light.night - t.night) < 0.002 && Math.abs(light.power - t.power) < 0.01 && light.done === t) return;
+    light.p.lerp(tmpV.set(...t.sun), k); light.color.lerp(tint.set(t.color), k);
+    for (const n of ['power', 'fill', 'back', 'night']) light[n] += (t[n] - light[n]) * k;
+    light.done = t;
+    sun.position.copy(light.p); sun.color.copy(light.color); sun.intensity = light.power; fill.intensity = light.fill; back.intensity = light.back;
+    const d = tmpV.copy(light.p).normalize();
+    w.atmosphere.material.uniforms.sun.value.copy(d);
+    w.setNight(light.night, d, light.color);
+  }
+  const tmpV = new THREE.Vector3();
+  // « Légère » : sans ombres et en définition réduite, pour les petits PC
+  function setQuality(on) {
+    if (high === on) return;
+    high = on; renderer.shadowMap.enabled = on; sun.castShadow = on;
+    if (on) { sun.shadow.mapSize.set(2048, 2048); }
+    scene.traverse(o => { if (o.material) o.material.needsUpdate = true; });
+    layout();
+  }
 
   /* Balises et étiquettes */
   const beamGeo = new THREE.CylinderGeometry(0.0045, 0.0045, 1, 6).translate(0, 0.5, 0), halo = glow('#ffffff', 'rgba(255,255,255,.5)');
@@ -92,7 +143,7 @@ function start(canvas, labels) {
   tag.className = 'tag'; tag.hidden = true; labels.append(tag);
 
   const quat = new THREE.Quaternion(), target = new THREE.Quaternion(), tmp = new THREE.Vector3(), tmpQ = new THREE.Quaternion();
-  let mode = 'play', spin = 0, sway = 0, dist = 9, wantDist = 6.1, launchUntil = 0, center = null, wantCenter = null, dragging = null, onSelect = () => {};
+  let mode = 'play', spin = 0, sway = 0, dist = 9, wantDist = 6.1, zoom = 1, dip = 0, shotAt = 6000, moving = 0, launchUntil = 0, center = null, wantCenter = null, dragging = null, onSelect = () => {};
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // Amène un point de la planète face à la caméra en gardant le nord vers le haut.
@@ -124,7 +175,7 @@ function start(canvas, labels) {
       return { ...s, group, beam, dot, dir, top: dir.clone().multiplyScalar(1 + h), on };
     });
     const now = list.find(s => s.id === selected);
-    if (now && picked !== `${now.id}${now.universe}`) { picked = `${now.id}${now.universe}`; focus(now.universe); }
+    if (now && picked !== `${now.id}${now.universe}`) { if (picked) dip = 1; picked = `${now.id}${now.universe}`; focus(now.universe); }
   }
 
   /* Souris */
@@ -147,11 +198,13 @@ function start(canvas, labels) {
     dragging = null;
     if (b) onSelect(b.id);
   });
+  canvas.addEventListener('wheel', e => { if (mode === 'play') zoom = Math.max(0.52, Math.min(1.12, zoom * (1 + Math.sign(e.deltaY) * 0.07))); }, { passive: true });
+  canvas.addEventListener('dblclick', () => { zoom = 1; });
   canvas.addEventListener('pointerleave', () => { hovered = null; });
 
   function layout() {
     // Moitié de la définition sur les très grands écrans : la planète reste légère.
-    renderer.setPixelRatio(Math.min(devicePixelRatio, innerWidth > 2200 ? 1 : 1.75));
+    renderer.setPixelRatio(Math.min(devicePixelRatio, high === false ? 0.85 : innerWidth > 2200 ? 1 : 1.75));
     renderer.setSize(innerWidth, innerHeight, false);
     camera.aspect = innerWidth / innerHeight;
     wantCenter = mode === 'play' ? { x: (268 + innerWidth - 436) / 2, y: innerHeight / 2 + 52 } : { x: innerWidth - 40, y: innerHeight / 2 + 60 };
@@ -168,20 +221,30 @@ function start(canvas, labels) {
     // 30 images par seconde suffisent, et beaucoup moins quand la fenêtre n'est pas devant.
     if (now - last < (document.hasFocus() ? 31 : 120)) return;
     const dt = Math.min(0.1, (now - last) / 1000), ease = 1 - Math.exp(-dt * 3.2);
+    const gap = document.hasFocus() ? now - last : 0;
     last = now;
     const launching = now < launchUntil;
     if (!reduced && !dragging && !launching) { sway += dt; spin = Math.sin(sway * 0.22) * 0.16; }
     quat.slerp(target, ease);
     globe.quaternion.copy(tmpQ.setFromAxisAngle(tmp.set(0, 1, 0), spin)).multiply(quat);
-    dist += ((launching ? 2.35 : wantDist) - dist) * (launching ? 1 - Math.exp(-dt * 1.7) : ease);
+    dip *= Math.exp(-dt * 1.6);
+    dist += ((launching ? 2.35 : wantDist * (mode === 'play' ? zoom : 1) * (1 + dip * 0.22)) - dist) * (launching ? 1 - Math.exp(-dt * 1.7) : ease * 0.8);
     center.x += (wantCenter.x - center.x) * ease; center.y += (wantCenter.y - center.y) * ease;
     camera.position.set(0, launching ? 0.35 : 0, dist);
-    camera.setViewOffset(innerWidth, innerHeight, innerWidth / 2 - center.x, innerHeight / 2 - center.y, innerWidth, innerHeight);
+    // En zoomant, la ville choisie reste en place au lieu de sortir par le haut.
+    const high0 = d => innerHeight / 2 / Math.tan(Math.PI / 12) * FACE.y * 1.08 / (d - FACE.z * 1.08);
+    const down = mode === 'play' && !launching ? Math.max(0, high0(dist) - high0(wantDist)) : 0;
+    camera.setViewOffset(innerWidth, innerHeight, innerWidth / 2 - center.x, innerHeight / 2 - center.y - down, innerWidth, innerHeight);
     // Orion reste dans la place libre, en haut à droite de la planète.
     const k = 2 * Math.tan(Math.PI / 12) * (dist + 42) / innerHeight;
     stars.orion.position.x = (mode === 'play' ? 190 : -330) * k; stars.orion.position.y = (innerHeight / 2 - 150) * k;
     if (!reduced) {
-      w.wheel.rotation.z += dt * 0.35; w.clouds.rotation.y += dt * 0.012;
+      w.animate(now / 1000, dt);
+      // Une étoile filante de temps en temps
+      if (now > shotAt) { shotAt = now + 9000 + Math.random() * 16000; stars.shooting.userData = { t: now, x: -18 + Math.random() * 40, y: 6 + Math.random() * 9 }; }
+      const f = (now - (stars.shooting.userData.t || -9e9)) / 900;
+      stars.shooting.visible = f < 1;
+      if (f < 1) { stars.shooting.position.set(stars.shooting.userData.x - f * 13, stars.shooting.userData.y - f * 4.4, -44); stars.shooting.material.opacity = Math.sin(f * Math.PI); }
       const a = now / 9000;
       w.plane.orbit.rotation.set(0, 0.5, 0.5);
       w.plane.body.parent.position.set(0, Math.sin(a) * 1.42, Math.cos(a) * 1.42);
@@ -190,7 +253,12 @@ function start(canvas, labels) {
     const m = reduced ? 1.1 : now / 26000;
     lune.position.set(Math.cos(m) * 1.75, 0.55 + Math.sin(m) * 0.25, Math.sin(m) * 1.75); lune.rotation.y = m;
     for (const b of beacons) if (b.on && !reduced) b.dot.scale.setScalar(b.dot.userData.size * (1 + Math.sin(now / 350) * 0.18));
+    // Sous 20 images par seconde pendant 4 secondes, la planète s'allège toute seule jusqu'au prochain démarrage.
+    slow = gap > 50 && gap < 1000 ? slow + gap : Math.max(0, slow - gap);
+    if (slow > 4000 && high) { tired = true; setQuality(false); }
+    setSky(ease * 0.5);
     camera.updateMatrixWorld();
+    renderer.shadowMap.needsUpdate = high && (moving = (moving + 1) % 2) === 1;
     renderer.render(scene, camera);
 
     for (const n of names) {
@@ -213,10 +281,11 @@ function start(canvas, labels) {
   document.addEventListener('visibilitychange', power);
   setInterval(power, 1000);
   focus('los-santos'); quat.copy(target);
-  layout(); dist = wantDist * 1.5; power();
+  setSky(1); setQuality(true); layout(); dist = wantDist * 1.5; power();
 
   return {
-    update({ servers, selected, page, on, busy }) {
+    update({ servers, selected, page, on, busy, sky: wanted = 'heure', quality = 'belle' }) {
+      skyMode = wanted; setQuality(quality !== 'legere' && !tired);
       setServers(servers, selected);
       if (on !== enabled || busy !== playing) { enabled = on; playing = busy; power(); }
       if (page !== mode) { mode = page; layout(); }
