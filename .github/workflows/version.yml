@@ -24,6 +24,8 @@ jobs:
       - run: npm test
       - run: npm run dist
       - run: node build/essai-windows.js
+      - run: node build/essai-reseau.js
+        continue-on-error: true
       - run: npm run fiche
       - name: Publier si la version est nouvelle
         run: |

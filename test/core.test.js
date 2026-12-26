@@ -107,7 +107,7 @@ test('statut direct et cfx', async () => {
   await new Promise(r => srv.listen(0, r));
   const st = await c.serverStatus(`localhost:${srv.address().port}`);
   srv.close();
-  assert.deepEqual({ ...st, ping: 0 }, { online: true, name: 'Los Santos', players: 12, max: 64, pure: 1, ping: 0, icon: null, iconUrl: null, names: ['Tony'] });
+  assert.deepEqual({ ...st, ping: 0 }, { online: true, name: 'Los Santos', players: 12, max: 64, pure: 1, ping: 0, icon: null, banner: null, discord: null, names: ['Tony'] });
   const cfx = await c.serverStatus('abc123', async () => ({ ok: true, json: async () => ({ Data: { hostname: 'X', clients: 3, sv_maxclients: 9, vars: {} } }) }));
   assert.equal(cfx.players, 3);
   // Liste en panne : on passe par l'en-tête de cfx.re
@@ -129,4 +129,13 @@ test('logo du serveur et place libre', async () => {
   assert.equal(c.hasRoom(st), false);
   assert.equal(c.hasRoom({ ...st, players: 63 }), true);
   assert.equal(c.hasRoom({ online: false }), false);
+});
+
+test('format réel de la liste FiveM : images, Discord et noms masqués', async () => {
+  const reply = vars => async () => ({ ok: true, json: async () => ({ Data: { hostname: 'X', clients: 3, sv_maxclients: 9, vars, players: [{ name: 'Player' }, { name: 'Player' }] } }) });
+  const img = 'https://cfx-server-metadata.cfx-services.net/images/ccfe7683-5ed1-4408-8010-873276375618';
+  const st = await c.serverStatus('abc123', reply({ icon_url: img, banner_detail: img, discord_link: 'discord.gg/d-99' }));
+  assert.deepEqual([st.icon, st.banner, st.discord, st.names], [img, img, 'https://discord.gg/d-99', []]);
+  const bad = await c.serverStatus('abc123', reply({ icon_url: 'https://pirate.test/images/a', banner_detail: img + '"><img', discord_link: 'https://pirate.test/discord.gg/x' }));
+  assert.deepEqual([bad.icon, bad.banner, bad.discord], [null, null, null]);
 });

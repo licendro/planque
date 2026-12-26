@@ -179,7 +179,7 @@ function notify(title, content, serverId = null) {
 }
 
 // Les noms des joueurs restent ici : l'interface ne reçoit que les amis trouvés.
-const publicStatuses = () => Object.fromEntries([...statuses].map(([address, { names, friends, iconUrl, ...s }]) => [address, { ...s, listed: names?.length || 0, friends: friends || [] }]));
+const publicStatuses = () => Object.fromEntries([...statuses].map(([address, { names, friends, ...s }]) => [address, { ...s, listed: names?.length || 0, friends: friends || [] }]));
 
 const statsFile = () => path.join(app.getPath('userData'), 'affluence.json');
 let stats = null, lastSample = 0;
@@ -208,17 +208,13 @@ async function monitor() {
   monitoring = true;
   try {
     const servers = [...data.servers];
-    const results = await Promise.all(servers.map(async s => {
-      const st = await core.serverStatus(s.address), old = statuses.get(s.address);
-      // Le logo n'est téléchargé que s'il a changé, et reste affiché quand le serveur est éteint.
-      if (st.iconUrl) st.icon = old?.iconUrl === st.iconUrl && old.icon ? old.icon : await core.fetchLogo(st.iconUrl);
-      return st;
-    }));
+    const results = await Promise.all(servers.map(s => core.serverStatus(s.address)));
     // Internet coupé : tout paraît éteint, on ne conclut rien.
     if (servers.length && results.every(r => !r.online) && !net.isOnline()) return;
     servers.forEach((s, i) => {
       const prev = statuses.get(s.address), st = results[i];
-      if (!st.icon && prev?.icon) { st.icon = prev.icon; st.iconUrl = prev.iconUrl; }
+      // Le logo et la bannière restent affichés quand le serveur est éteint.
+      if (!st.online && prev) Object.assign(st, { icon: prev.icon, banner: prev.banner, discord: prev.discord });
       st.fails = st.online ? 0 : (prev?.fails || 0) + 1;
       st.friends = st.online ? tools.findFriends(data.friends.map(f => f.name), st.names) : [];
       if (s.notify && st.online && prev && prev.fails >= 2) notify(`${s.name} est de retour`, `${st.players} joueurs sur ${st.max}. Clique pour ouvrir.`, s.id);
@@ -484,7 +480,7 @@ const api = {
     if (key === 'startup' && EXE) app.setLoginItemSettings({ openAtLogin: data.settings.startup, path: EXE, args: ['--discret'] });
     save();
   },
-  status: async address => { const { names, icon, iconUrl, ...s } = await core.serverStatus(address); return s; },
+  status: async address => { const { names, ...s } = await core.serverStatus(address); return s; },
   launch: (serverId, o = {}) => launch(serverId, { force: !!o.force, hunt: !!o.hunt }),
   wait(serverId) {
     if (serverId && !data.servers.some(s => s.id === serverId)) throw new Error('Ce serveur n\'existe plus.');

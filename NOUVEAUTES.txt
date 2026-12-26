@@ -1,1 +1,1 @@
-Planète refaite avec jour et nuit, attente automatique d'une place, logos et liste des joueurs, recherche rapide (Ctrl K), temps de jeu et couleurs au choix.
+Logos, bannières et Discord officiels des serveurs, en plus de la planète refaite, de l'attente automatique d'une place, de la recherche rapide (Ctrl K) et des couleurs au choix.

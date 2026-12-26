@@ -133,9 +133,11 @@ function enbAlert(c) {
 }
 
 // Le logo du serveur, ou ses initiales sur la couleur de sa ville
+const broken = new Set(); // images qui n'ont pas pu être chargées
+document.addEventListener('error', e => { if (e.target.matches?.('.logo, .banner')) { broken.add(e.target.getAttribute('src')); render(); } }, true);
 const logo = s => {
   const icon = statusOf(s)?.icon;
-  if (icon) return `<img class="logo" src="${esc(icon)}" alt="">`;
+  if (icon && !broken.has(icon)) return `<img class="logo" src="${esc(icon)}" alt="">`;
   const letters = s.name.replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
   return `<span class="logo" data-city="${s.universe}" aria-hidden="true">${esc(letters || '?')}</span>`;
 };
@@ -204,16 +206,16 @@ function serverDetail() {
   const s = byId('servers', serverId);
   if (!s) return welcome();
   const p = byId('pseudos', s.pseudoId), c = byId('configs', s.configId);
-  const playing = state.playing === s.id;
+  const playing = state.playing === s.id, banner = statusOf(s)?.banner;
   const choice = (id, name, sub) => `<button class="choice" data-do="useConfig" data-id="${id || ''}" data-key="c${id || ''}" aria-pressed="${(s.configId || '') === (id || '')}"><b>${esc(name)}</b><span>${esc(sub)}</span></button>`;
   return `<section class="detail"><div class="scroll">
-    ${missingRoot()}
+    ${missingRoot()}${banner && !broken.has(banner) ? `<img class="banner" src="${esc(banner)}" alt="">` : ''}
     <div class="top"><div class="title">${logo(s)}<div><h1 class="${s.name.length > 22 ? 'long' : ''}">${esc(s.name)}</h1><p class="status muted">${esc(statusLine(s))}</p></div></div><div>
       ${crowd(s)}${s.reboots ? `<p class="muted">${esc(rebootLine(s))}</p>` : ''}
       ${statusOf(s)?.friends.length ? `<p class="friend">En ligne : ${esc(statusOf(s).friends.join(', '))}</p>` : ''}</div>
       <div class="row">
         <button class="btn quiet" data-do="favorite" data-key="fav">${s.favorite ? 'Retirer des favoris' : 'Mettre en favori'}</button>
-        ${s.discord ? '<button class="btn quiet" data-do="discord">Discord</button>' : ''}
+        ${s.discord || statusOf(s)?.discord ? '<button class="btn quiet" data-do="discord">Discord</button>' : ''}
         <button class="btn" data-do="editServer" data-id="${s.id}">Modifier</button>
       </div></div>
       <div class="row links">
@@ -286,7 +288,7 @@ function pseudosPage() {
       const on = state.servers.filter(s => statusOf(s)?.friends.includes(f.name)).map(s => s.name).join(', ');
       return `<tr><td class="file"><b>${esc(f.name)}</b><br><span class="${on ? 'friend' : 'muted'}">${esc(on ? `Sur ${on}` : 'Pas vu sur tes serveurs')}</span></td><td><button class="btn quiet" data-do="removeFriend" data-id="${f.id}">Retirer</button></td></tr>`;
     }).join('')}</table>` : ''}
-    <p class="muted">Écris le nom qu'ils utilisent sur FiveM. Tu es prévenu quand ils arrivent sur un de tes serveurs, sauf si le serveur masque sa liste de joueurs.</p>
+    <p class="muted">Écris le nom qu'ils utilisent sur FiveM. Tu es prévenu quand ils arrivent sur un de tes serveurs, sauf si les noms sont masqués. FiveM les masque sur les liens cfx.re : si tu connais l'adresse IP du serveur, utilise-la à la place.</p>
     <div><button class="btn" data-do="addFriend">Ajouter un ami</button></div></div>`;
 }
 
@@ -668,7 +670,7 @@ const actions = {
   play: () => play(serverId),
   editServer: id => serverDialog(byId('servers', id)),
   favorite: () => saveServer({ favorite: !byId('servers', serverId).favorite }),
-  discord: () => call('openLink', byId('servers', serverId).discord),
+  discord: () => { const s = byId('servers', serverId); call('openLink', s.discord || statusOf(s).discord); },
   useConfig: id => saveServer({ configId: id || null }),
   newConfig: () => run(async () => { configId = await call('put', 'configs', { name: 'Nouveau pack', mods: [], reshade: false, enb: true }); }),
   copyConfig: () => run(async () => { const c = byId('configs', configId); configId = await call('put', 'configs', { ...c, id: undefined, name: `${c.name} (copie)` }); }),

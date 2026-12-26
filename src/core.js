@@ -349,12 +349,17 @@ const logoOf = b64 => (typeof b64 === 'string' && b64.length < 300000 && /^iVBOR
 
 const stripColors = s => String(s || '').replace(/\^[0-9]/g, '').trim();
 
-async function fetchLogo(url, fetchImpl = fetch) {
-  try {
-    const r = await fetchImpl(url, { signal: AbortSignal.timeout(7000) });
-    return r.ok ? logoOf(Buffer.from(await r.arrayBuffer()).toString('base64')) : null;
-  } catch { return null; }
-}
+// Images officielles des serveurs, hébergées par FiveM. Aucune autre adresse n'est chargée.
+const cfxImage = url => (/^https:\/\/cfx-server-metadata\.cfx-services\.net\/images\/[\w-]{1,80}$/.test(url || '') ? url : null);
+const discordLink = v => {
+  const m = String(v || '').match(/^(?:https?:\/\/)?(?:www\.)?(discord\.gg\/|discord(?:app)?\.com\/invite\/)([\w-]{2,60})\/?$/i);
+  return m ? `https://${m[1].toLowerCase()}${m[2]}` : null;
+};
+// FiveM remplace souvent tous les noms par « Player » : dans ce cas, on considère la liste comme masquée.
+const realNames = list => {
+  const names = (Array.isArray(list) ? list : []).map(p => String(p?.name || '')).filter(Boolean);
+  return names.every(n => n === 'Player') ? [] : names;
+};
 
 // Une place est libre si le serveur répond et n'est pas plein.
 const hasRoom = st => !!st?.online && (!st.max || st.players < st.max);
@@ -378,8 +383,7 @@ async function serverStatus(address, fetchImpl = fetch) {
   };
   const fromList = async () => {
     const d = (await json(`https://frontend.cfx-services.net/api/servers/single/${a.target}`)).Data;
-    const v = Number(d.iconVersion);
-    return { d, vars: d.vars || {}, ping: null, iconUrl: Number.isInteger(v) && d.iconVersion != null ? `https://frontend.cfx-services.net/api/servers/icon/${a.target}/${v}.png` : null };
+    return { d, vars: d.vars || {}, ping: null };
   };
   // Même méthode que FiveM : cfx.re donne l'adresse réelle du serveur dans un en-tête.
   const fromJoin = async () => {
@@ -388,15 +392,15 @@ async function serverStatus(address, fetchImpl = fetch) {
     return { ...(await fromServer(url.replace(/\/+$/, ''))), ping: null };
   };
   try {
-    const { d, vars, ping, icon = null, iconUrl = null } = a.type === 'cfx' ? await fromList().catch(fromJoin) : await fromServer(`http://${a.target}`);
+    const { d, vars, ping, icon = null } = a.type === 'cfx' ? await fromList().catch(fromJoin) : await fromServer(`http://${a.target}`);
     return {
       online: true,
       name: stripColors(vars.sv_projectName || d.hostname),
       players: Number(d.clients) || 0,
       max: Number(d.sv_maxclients || vars.sv_maxClients) || 0,
       pure: Number(vars.sv_pureLevel) || 0,
-      ping, icon, iconUrl,
-      names: (Array.isArray(d.players) ? d.players : []).map(p => String(p?.name || '')).filter(Boolean)
+      ping, icon: cfxImage(vars.icon_url) || icon, banner: cfxImage(vars.banner_detail), discord: discordLink(vars.discord_link),
+      names: realNames(d.players)
     };
   } catch {
     // Beaucoup de serveurs masquent leur statut : ça ne veut pas dire qu'ils sont éteints.
@@ -430,5 +434,5 @@ module.exports = {
   PACKS, GRAPHICS_DLLS, enbBlocked, separateReshade,
   PARKING, adoptOldParking, resolveRoot, detectRoot, activeDir, parkedDir, inspectDll, getIni, setIni, hashString, reshadeAck,
   reshadeState, acknowledgeReshade, setPreset, enableBeforeShot, listMods, applyConfig, importMods, modPath, cleanName,
-  safeWrite, setNickname, parseAddress, connectUrl, serverStatus, fetchLogo, hasRoom, cacheSize, clearCache, citizenIni
+  safeWrite, setNickname, parseAddress, connectUrl, serverStatus, hasRoom, cacheSize, clearCache, citizenIni
 };
