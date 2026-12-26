@@ -133,3 +133,38 @@ test('ReShade cède d3d11.dll à ENB', () => {
   c.separateReshade(r);
   assert.ok(has(r, 'plugins/dxgi.dll') && !has(r, 'plugins/d3d11.dll'));
 });
+
+const original = { mods: [], reshade: false, enb: false, pack: null, original: true };
+const vide = { mods: [], reshade: false, enb: false };
+test('FiveM d\'origine : retire le pack et garde les mods du joueur', async () => {
+  const r = fivem(), before = photo(r), m = await p.importPack(r, [pack()]);
+  p.applyConfig(r, original);
+  assert.deepEqual(photo(r), before, 'sans pack, rien ne bouge');
+  const add = path.join(tmp(), 'boutique.rpf'); fs.writeFileSync(add, 'x'); c.importMods(r, [add]);
+  p.applyConfig(r, { mods: ['mods/boutique.rpf'], reshade: false, enb: true, pack: m.id });
+  p.applyConfig(r, vide); // passer par plusieurs configs ne fait rien oublier
+  p.applyConfig(r, { mods: ['mods/boutique.rpf'], reshade: true, enb: true, pack: m.id });
+  assert.ok(!has(r, 'mods/main.rpf') && has(r, 'mods/boutique.rpf'));
+  p.applyConfig(r, original);
+  assert.deepEqual(photo(r), before);
+  p.applyConfig(r, original);
+  assert.deepEqual(photo(r), before, 'deux fois de suite');
+});
+
+test('FiveM d\'origine : mods déposés ou supprimés entre-temps', async () => {
+  const r = fivem(), m = await p.importPack(r, [pack()]);
+  p.applyConfig(r, { mods: [], pack: m.id });
+  fs.writeFileSync(path.join(r, 'FiveM.app/mods/nouveau.rpf'), 'n');
+  fs.rmSync(path.join(r, 'Orion-reserve/mods/main.rpf'));
+  p.applyConfig(r, vide);
+  assert.deepEqual(p.applyConfig(r, original).missing, []);
+  assert.ok(has(r, 'mods/nouveau.rpf') && !has(r, 'mods/main.rpf'));
+});
+
+test('FiveM d\'origine : mods déjà rangés par une version plus ancienne', () => {
+  const r = fivem(), before = photo(r);
+  p.applyConfig(r, vide);
+  fs.rmSync(path.join(r, 'Orion-packs/perso.json'));
+  p.applyConfig(r, original, loose);
+  assert.deepEqual(photo(r), before);
+});

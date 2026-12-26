@@ -28,15 +28,18 @@ const id = () => crypto.randomUUID();
 const oneOf = (v, list, def) => (list.includes(v) ? v : def);
 
 const UNIVERSES = ['los-santos', 'vice-city', 'liberty-city', 'las-venturas', 'san-fierro', 'north-yankton', 'cayo-perico'];
+const CURRENT = 'Mon installation actuelle', ORIGINAL = 'FiveM d\'origine';
 const PROGRAM = /^[\w .()+-]{1,80}\.exe$/i;
 
 function normalize(d) {
   const arr = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
   const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
-  const configs = arr(d.configs).map(c => ({
+  // Avant la 2.0.3, « FiveM d'origine » était un pack vide, qui rangeait aussi les mods du joueur.
+  const isOriginal = c => c.original === true || (c.original === undefined && c.name === ORIGINAL && !c.mods?.length && !c.pack && !c.reshade && c.enb === false);
+  const configs = arr(d.configs).map(c => (isOriginal(c) ? { ...c, mods: [], reshade: false, enb: false, pack: null, preset: null, original: true } : { ...c, original: false })).map(c => ({
     id: str(c.id) || id(), name: str(c.name, 40) || 'Sans nom',
     mods: Array.isArray(c.mods) ? c.mods.filter(m => typeof m === 'string') : [],
-    reshade: !!c.reshade, enb: c.enb !== false, pack: /^[0-9a-f]{12}$/.test(c.pack || '') ? c.pack : null, preset: str(c.preset) || null
+    reshade: !!c.reshade, enb: c.enb !== false, pack: /^[0-9a-f]{12}$/.test(c.pack || '') ? c.pack : null, preset: str(c.preset) || null, original: c.original
   }));
   const pseudos = arr(d.pseudos).map(p => ({ id: str(p.id) || id(), name: core.cleanName(p.name), note: str(p.note, 80) })).filter(p => p.name);
   const has = (list, v) => (list.some(x => x.id === v) ? v : null);
@@ -102,8 +105,8 @@ function seedConfigs() {
   if (!data.root || data.configs.length) return;
   const rs = core.reshadeState(data.root);
   data.configs = [
-    { id: id(), name: 'Mon installation actuelle', mods: core.listMods(data.root).filter(m => m.active).map(m => m.id), reshade: rs.active, preset: null },
-    { id: id(), name: 'FiveM d\'origine', mods: [], reshade: false, enb: false, preset: null }
+    { id: id(), name: CURRENT, mods: core.listMods(data.root).filter(m => m.active).map(m => m.id), reshade: rs.active, preset: null },
+    { id: id(), name: ORIGINAL, mods: [], reshade: false, enb: false, preset: null, original: true }
   ];
   save();
 }
@@ -116,6 +119,7 @@ function save() {
   buildTray();
 }
 
+const applyFiles = (root, setup) => packs.applyConfig(root, setup, data.configs.find(c => c.name === CURRENT && !c.pack));
 const needRoot = () => {
   if (!core.resolveRoot(data.root)) throw new Error('FiveM est introuvable. Indique son dossier dans Réglages.');
   return data.root;
@@ -329,7 +333,7 @@ async function launch(serverId, { force = false, retries = 0, hunt = false } = {
     if (!data.hunt) throw new Error('Aucune recherche en cours.');
     setup = { ...data.configs.find(c => c.id === data.hunt.configId), mods: data.hunt.state.testing };
   }
-  const result = setup ? packs.applyConfig(root, setup) : { moved: 0, missing: [] };
+  const result = setup ? applyFiles(root, setup) : { moved: 0, missing: [] };
   const pseudo = data.pseudos.find(p => p.id === server.pseudoId);
   if (pseudo) core.setNickname(pseudo.name);
   const warnings = applyGraphics(server);
@@ -476,7 +480,7 @@ const api = {
     // Ni pseudo, ni notes, ni programme : seulement ce qui sert à rejoindre.
     const code = tools.encodeShare({
       server: { name: s.name, address: s.address, discord: s.discord, reboots: s.reboots, gfx: s.gfx, universe: s.universe },
-      config: c && { name: c.name, mods: c.mods, reshade: c.reshade, enb: c.enb, preset: c.preset, packName: c.pack ? c.name : undefined }
+      config: c && { name: c.name, mods: c.mods, reshade: c.reshade, enb: c.enb, preset: c.preset, packName: c.pack ? c.name : undefined, original: c.original }
     });
     clipboard.writeText(`${s.name}\n${s.address}\nCode à coller dans Orion :\n${code}`);
   },
@@ -585,7 +589,7 @@ const api = {
     await mustBeClosed();
     const config = data.configs.find(c => c.id === configId);
     if (!config) throw new Error('Ce pack n\'existe plus.');
-    return packs.applyConfig(needRoot(), config);
+    return applyFiles(needRoot(), config);
   },
   async pickRoot() {
     const r = await dialog.showOpenDialog(win, { title: 'Dossier qui contient FiveM.exe', properties: ['openDirectory'] });

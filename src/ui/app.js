@@ -53,6 +53,7 @@ const enbOf = c => bundle(c)?.enb || state.reshade?.enb[0];
 const reshadeOf = c => bundle(c)?.reshade || (state.reshade?.installed ? state.reshade : null);
 const presetsOf = c => [...new Set([...(bundle(c)?.presets || []), ...(state.reshade?.presets || [])])];
 const configSummary = c => {
+  if (c.original) return 'Tes propres mods, sans pack';
   const b = bundle(c), n = c.mods.length + (b?.textures.length || 0);
   return [c.enb && enbOf(c) && 'ENB', c.reshade && 'ReShade', n && plural(n, 'mod'), b?.citizen && 'visuels du jeu'].filter(Boolean).join(', ') || 'Rien d\'ajouté';
 };
@@ -230,7 +231,7 @@ function configsPage() {
       <p class="muted">${used.length ? `Utilisé sur ${esc(used.join(', '))}` : 'Utilisé sur aucun serveur pour le moment'}</p></div>
     ${c.pack && !b ? '<div class="alert"><p>Les fichiers de ce pack ont disparu du disque. Importe-le à nouveau.</p></div>' : ''}
     ${b ? `<div><h2>Contenu du pack</h2><p class="muted">${esc([b.enb && `ENB ${b.enb.version}`, b.reshade && `ReShade ${b.reshade.version}`, b.presets.length && plural(b.presets.length, 'preset'), b.textures.length && `textures et mods : ${b.textures.join(', ')}`, b.citizen && `${plural(b.citizen, 'fichier')} de visuels (dossier citizen)`].filter(Boolean).join('. ') || `${b.files} fichiers`)}. ${size(b.size)}.</p></div>` : ''}
-    <div class="switches"><h2>ENB et ReShade</h2>
+    ${c.original ? '<p>Retire le pack en place et remet tes propres mods, ton ENB et ton ReShade comme avant.</p>' : `<div class="switches"><h2>ENB et ReShade</h2>
       ${enb ? `<label class="line"><input type="checkbox" class="switch" data-change="toggleEnb" data-key="enb" ${c.enb ? 'checked' : ''}>Activer ENB ${esc(enb.version)}</label>` : ''}
       ${rs ? `<div class="row"><label class="line"><input type="checkbox" class="switch" data-change="toggleReshade" data-key="rs" ${c.reshade ? 'checked' : ''}>Activer ReShade ${esc(rs.version || '')}</label>
       ${c.reshade ? `<select class="field" data-change="preset" data-key="preset" aria-label="Preset ReShade"><option value="">Garder le dernier preset utilisé</option>
@@ -239,7 +240,7 @@ function configsPage() {
     ${enbAlert(c)}${reshadeAlert(c)}
     <div><div class="row spread"><h2>Textures et mods ajoutés à la main</h2><button class="btn" data-do="importMods" ${state.rootOk ? '' : 'disabled'}>Ajouter des fichiers</button></div>
       ${rows ? `<table>${rows}</table>` : '<p class="muted">Aucun fichier. Glisse des .rpf ou .asi seuls dans cette fenêtre pour les ajouter à ce pack.</p>'}
-      ${gone.length ? `<p class="warn">Introuvables sur le disque : ${esc(gone.map(g => g.split('/').pop()).join(', '))}</p>` : ''}</div>
+      ${gone.length ? `<p class="warn">Introuvables sur le disque : ${esc(gone.map(g => g.split('/').pop()).join(', '))}</p>` : ''}</div>`}
   </div><div class="go"><div class="row"><button class="btn quiet" data-do="copyConfig">Dupliquer</button><button class="btn quiet" data-do="removeConfig">Supprimer le pack</button></div>
     <button class="btn" data-do="applyConfig" ${state.rootOk ? '' : 'disabled'}>Appliquer sans jouer</button></div></section>`;
 }
@@ -482,10 +483,12 @@ async function importPack(sources) {
 }
 
 async function importFiles(files) {
-  const c = byId('configs', configId) || state.configs[0];
+  // « FiveM d'origine » n'a pas de liste à lui : les fichiers vont dans le premier pack modifiable.
+  const own = state.configs.filter(x => !x.original), c = own.find(x => x.id === configId) || own[0];
   const r = await call('importMods', files);
   if (r.added.length) {
     if (c) await call('put', 'configs', { ...c, mods: [...c.mods, ...r.added] });
+    if (c) configId = c.id;
     toast(`${plural(r.added.length, 'mod')} ajouté${r.added.length > 1 ? 's' : ''}${c ? ` et activé${r.added.length > 1 ? 's' : ''} dans ${c.name}` : ''}`);
   }
   for (const x of r.refused) toast(x.reason === 'doublon' ? `${x.name} est déjà dans ta liste.` : `${x.name} n'est pas un .rpf ou un .asi. Décompresse l'archive d'abord.`, true);

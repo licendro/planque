@@ -15,7 +15,7 @@ Les mods désactivés sont déplacés dans `FiveM\Orion-reserve`, jamais supprim
     npm test         # tests
     npm run dist     # créer l'exe dans dist/
 
-Les packs importés sont dans `FiveM\Orion-packs`. Quand un pack est en place, les fichiers d'origine attendent dans `Orion-packs\original` et reviennent dès qu'on le retire.
+Les packs importés sont dans `FiveM\Orion-packs`. Quand un pack est en place, les fichiers d'origine attendent dans `Orion-packs\original` et reviennent dès qu'on le retire. « FiveM d'origine » retire le pack et remet les mods, l'ENB et le ReShade du joueur, notés dans `Orion-packs\perso.json`.
 
 ## Publier une mise à jour
 

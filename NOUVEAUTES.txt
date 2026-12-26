@@ -1,1 +1,1 @@
-FiveM s'ouvre de nouveau normalement (fini l'erreur « launched directly from the shell ») et les clics ne se perdent plus.
+« FiveM d'origine » garde maintenant tes propres mods : il retire le pack et remet tes fichiers, ton ENB et ton ReShade comme avant.

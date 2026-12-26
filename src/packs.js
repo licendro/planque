@@ -4,6 +4,7 @@
 // FiveM\Orion-packs\<id>\fichiers\   les fichiers, rangés comme dans FiveM.app
 // FiveM\Orion-packs\original\        les fichiers d'origine pendant qu'un pack est en place
 // FiveM\Orion-packs\actif.json       quel pack est en place, écrit avant de toucher au moindre fichier
+// FiveM\Orion-packs\perso.json       les mods, ENB et ReShade installés par le joueur, pour « FiveM d'origine »
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -220,14 +221,34 @@ function put(root, id, skip = []) {
   }
 }
 
+// Ce que le joueur avait lui-même en place avant qu'Orion ne range quoi que ce soit.
+// away : une autre config est appliquée, les fichiers actifs ne sont donc plus forcément les siens.
+// first : l'installation notée par une version d'Orion qui n'écrivait pas encore perso.json.
+const ownFile = root => path.join(home(root), 'perso.json');
+function ownFiles(root, first) {
+  const saved = readJson(ownFile(root)), rs = core.reshadeState(root);
+  const items = core.listMods(root).map(m => ({ id: m.id.toLowerCase(), active: m.active }));
+  if (rs.installed) items.push({ id: 'reshade', active: rs.active });
+  if (rs.enb.length) items.push({ id: 'enb', active: rs.enb.some(d => d.active) });
+  const seen = new Set(saved?.away ? saved.seen : []);
+  // Actif et jamais vu : le joueur vient de le déposer. Jamais vu mais rangé : ajouté à un pack depuis Orion.
+  const own = new Set(items.filter(i => i.active && !seen.has(i.id)).map(i => i.id));
+  if (saved?.away) saved.own.forEach(i => own.add(i));
+  if (!saved && first) [...first.mods.map(m => m.toLowerCase()), first.reshade && 'reshade', first.enb !== false && 'enb'].forEach(i => i && own.add(i));
+  return { own: items.map(i => i.id).filter(i => own.has(i)), seen: items.map(i => i.id) };
+}
+
 // Met FiveM dans l'état voulu : pack, ENB, ReShade, preset et mods ajoutés à la main.
-function applyConfig(root, config) {
+function applyConfig(root, config, first = null) {
   const pack = config.pack ? getPack(root, config.pack) : null;
   if (config.pack && !pack) throw new Error('Les fichiers de ce pack ont disparu du disque. Importe-le à nouveau.');
   const locked = e => (['EBUSY', 'EPERM', 'EACCES'].includes(e.code) ? new Error(`Windows bloque un fichier (${path.basename(e.path || '')}). Ferme FiveM puis réessaie.`) : e);
   let before = null;
   try {
     before = release(root);
+    const mine = ownFiles(root, first);
+    writeJson(ownFile(root), { ...mine, away: true });
+    if (config.original) config = { mods: mine.own.filter(i => i.includes('/')), reshade: mine.own.includes('reshade'), enb: mine.own.includes('enb'), original: true };
     // Le pack apporte son propre ENB ou ReShade : ceux installés à la main se mettent de côté.
     const loose = { ...config, enb: config.enb !== false && !pack?.enb, reshade: !!config.reshade && !pack?.reshade };
     const result = core.applyConfig(root, pack ? { ...loose, preset: null } : loose);
@@ -239,6 +260,7 @@ function applyConfig(root, config) {
         core.setPreset(root, config.preset);
       }
     }
+    if (config.original) writeJson(ownFile(root), { ...mine, away: false });
     return result;
   } catch (e) {
     try { release(root); if (before) put(root, before.id, before.skip); } catch { /* l'état écrit permet de finir au prochain essai */ }
