@@ -29,8 +29,13 @@ const DOC = /\.(txt|md|pdf|url|html?|docx?|rtf|png|jpe?g|bmp|gif|webp|mp4|lnk)$/
 // Archives du jeu solo : FiveM ne les lit pas dans mods.
 const SOLO = /^(update\d*|common|x64\w*|dlc\d*|dlc_patch)\.rpf$/i;
 
+// Fichiers cachés que Windows et macOS sèment partout.
+const JUNK = /(^|\/)(__MACOSX\/|\._|\.DS_Store$|desktop\.ini$|thumbs\.db$)/i;
+const ARCHIVE = /\.(zip|rar|7z)$/i;
+
 // entries : [{ rel: 'Pack/plugins/d3d11.dll', src }]. Renvoie où va chaque fichier et ce qui est laissé de côté.
 function sort(entries) {
+  entries = entries.filter(e => !JUNK.test(e.rel));
   const roots = new Set();
   for (const { rel } of entries) {
     const parts = rel.split('/');
@@ -53,6 +58,7 @@ function sort(entries) {
       else to = `mods/${name}`;
     } else if (/\.(exe|bat|cmd|ps1|vbs|js|lua|scr|msi)$/i.test(name) || (/\.dll$/i.test(name) && !DLLS.test(name))) reason = 'programme';
     else if (/\.oiv$/i.test(name)) reason = 'solo';
+    else if (ARCHIVE.test(name)) reason = 'archive';
     else if (DLLS.test(name) || PLUGIN_EXT.test(name)) {
       const base = zone === 'plugins' ? inside : zone ? null : rootOf(rel) === undefined ? null : rootOf(rel) ? rel.slice(rootOf(rel).length + 1) : rel;
       if (base) to = `plugins/${base}`;
@@ -88,7 +94,6 @@ function walk(sources) {
 
 /* ---------- Import ---------- */
 
-const ARCHIVE = /\.(zip|rar|7z)$/i;
 // Windows 10 et 11 fournissent tar.exe, qui lit les .zip, et les .rar et .7z sur les versions récentes.
 const extract = (file, dir) => new Promise((ok, ko) => {
   const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'bsdtar';
@@ -112,7 +117,9 @@ async function importPack(root, sources) {
     if (!files.length) {
       throw new Error(refused.some(r => r.reason === 'solo')
         ? 'Ce pack est fait pour GTA V solo (OpenIV) : FiveM ne peut pas le lire. Cherche sa version FiveM.'
-        : 'Aucun fichier utilisable pour FiveM ici. Un pack contient en général un dossier plugins, mods ou citizen.');
+        : refused.some(r => r.reason === 'archive')
+          ? `Ce pack contient d'autres archives (${refused.filter(r => r.reason === 'archive').slice(0, 3).map(r => r.name.split('/').pop()).join(', ')}). Décompresse-le, puis importe celle que tu veux.`
+          : 'Aucun fichier utilisable pour FiveM ici. Un pack contient en général un dossier plugins, mods ou citizen.');
     }
     fs.mkdirSync(dir, { recursive: true }); made = true;
     for (const f of files) {

@@ -570,7 +570,7 @@ function serverDialog(s) {
 
 const REFUSED = {
   solo: 'prévu pour GTA V solo', programme: 'programme ou script, jamais installé par sécurité',
-  citizen: 'fichier interne de FiveM', inconnu: 'type de fichier inconnu'
+  citizen: 'fichier interne de FiveM', archive: 'archive à importer à part si tu en as besoin', inconnu: 'type de fichier inconnu'
 };
 async function importPack(sources) {
   if (!sources || importing) return;

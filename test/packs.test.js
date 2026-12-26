@@ -179,3 +179,11 @@ test('pack : dossier du pack effacé à la main, FiveM se remet quand même d\'a
   assert.ok(has(r, 'mods/main.rpf') && !has(r, 'mods/routes.rpf')); assert.equal(read(r, 'plugins/enbseries.ini'), 'vieux réglage');
   assert.equal(p.activePack(r), null);
 });
+
+test('pack : archives imbriquées expliquées, fichiers cachés du système ignorés', async () => {
+  const r = fivem(), t = f => tree(path.join(tmp(), 'P'), f);
+  await assert.rejects(p.importPack(r, [t({ 'Option A.zip': 'a', 'Option B.rar': 'b' })]), /d'autres archives \(Option A\.zip, Option B\.rar\)/);
+  const m = await p.importPack(r, [t({ 'plugins/enbseries.ini': 'a', 'plugins/desktop.ini': 'x', 'plugins/.DS_Store': 'x', '__MACOSX/plugins/._enbseries.ini': 'x', 'bonus.zip': 'z' })]);
+  assert.deepEqual(m.files.map(f => f.to), ['plugins/enbseries.ini']);
+  assert.deepEqual(m.refused, [{ name: 'P/bonus.zip', reason: 'archive' }]);
+});
