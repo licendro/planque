@@ -20,9 +20,11 @@
     <button data-page="repair">Dépannage</button>
     <button data-page="settings">Réglages</button>
   </nav>
+  <button id="find" aria-label="Rechercher (Ctrl K)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4.5 4.5"/></svg><kbd>Ctrl K</kbd></button>
 </header>
 <div id="update"></div>
 <main id="page"></main>
+<div id="takeoff" role="status" hidden></div>
 <div id="toasts" role="status" aria-live="polite"></div>
 <dialog id="dialog"></dialog>
 <script src="scene.js"></script>

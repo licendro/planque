@@ -1,7 +1,7 @@
 {
   "name": "orion",
   "productName": "Orion",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "description": "Launcher FiveM : serveurs, pseudos, mods et ReShade autour d'une planète GTA",
   "author": "Orion",
   "main": "src/main.js",

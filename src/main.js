@@ -15,6 +15,7 @@ const SAMPLE_MS = 10 * 60000;
 const EXE = process.env.PORTABLE_EXECUTABLE_FILE || null; // l'exe portable d'origine
 let win, tray, data, quitting = false;
 let session = null; // { serverId, start, last, misses, seen, retries, hunt }
+let waiting = null; // { serverId, busy } : serveur à rejoindre dès qu'il a une place
 let update = null;  // { version, notes, ready }
 const statuses = new Map();
 const discord = new tools.Discord();
@@ -65,6 +66,7 @@ function normalize(d) {
     gfxActive: oneOf(d.gfxActive, Object.keys(tools.GFX), null),
     hunt: huntServer && huntConfig && Array.isArray(d.hunt.state?.suspects) ? d.hunt : null,
     settings: {
+      accent: oneOf(st.accent, ['betelgeuse', 'rigel', 'nebuleuse', 'aurore'], 'betelgeuse'), sky: oneOf(st.sky, ['heure', 'jour', 'couchant', 'nuit'], 'heure'), quality: oneOf(st.quality, ['belle', 'legere'], 'belle'),
       minimize: st.minimize !== false, planet: st.planet !== false, stay: st.stay !== false, stayTold: !!st.stayTold, autoUpdate: st.autoUpdate !== false, closePrograms: !!st.closePrograms,
       startup: !!st.startup, relaunch: oneOf(st.relaunch, ['off', 'ask', 'auto'], 'ask'), cleanDays: oneOf(st.cleanDays, [0, 3, 7, 14, 30], 0),
       lastClean: Number(st.lastClean) || 0, screen: Number.isInteger(st.screen) && st.screen >= 0 && st.screen < 8 ? st.screen : null,
@@ -128,7 +130,7 @@ function snapshot() {
     mods: ok ? core.listMods(data.root) : [],
     packs: ok ? packs.listPacks(data.root) : [],
     reshade: ok ? core.reshadeState(data.root) : null,
-    playing: session?.serverId || null,
+    playing: session?.serverId || null, waiting: waiting?.serverId || null,
     statuses: publicStatuses(),
     crashes: ok ? tools.listCrashes(data.root) : [],
     screens: screen.getAllDisplays().map((d, i) => `Écran ${i + 1} (${d.size.width} × ${d.size.height})`),
@@ -177,7 +179,7 @@ function notify(title, content, serverId = null) {
 }
 
 // Les noms des joueurs restent ici : l'interface ne reçoit que les amis trouvés.
-const publicStatuses = () => Object.fromEntries([...statuses].map(([address, { names, friends, ...s }]) => [address, { ...s, friends: friends || [] }]));
+const publicStatuses = () => Object.fromEntries([...statuses].map(([address, { names, friends, iconUrl, ...s }]) => [address, { ...s, listed: names?.length || 0, friends: friends || [] }]));
 
 const statsFile = () => path.join(app.getPath('userData'), 'affluence.json');
 let stats = null, lastSample = 0;
@@ -206,11 +208,17 @@ async function monitor() {
   monitoring = true;
   try {
     const servers = [...data.servers];
-    const results = await Promise.all(servers.map(s => core.serverStatus(s.address)));
+    const results = await Promise.all(servers.map(async s => {
+      const st = await core.serverStatus(s.address), old = statuses.get(s.address);
+      // Le logo n'est téléchargé que s'il a changé, et reste affiché quand le serveur est éteint.
+      if (st.iconUrl) st.icon = old?.iconUrl === st.iconUrl && old.icon ? old.icon : await core.fetchLogo(st.iconUrl);
+      return st;
+    }));
     // Internet coupé : tout paraît éteint, on ne conclut rien.
     if (servers.length && results.every(r => !r.online) && !net.isOnline()) return;
     servers.forEach((s, i) => {
       const prev = statuses.get(s.address), st = results[i];
+      if (!st.icon && prev?.icon) { st.icon = prev.icon; st.iconUrl = prev.iconUrl; }
       st.fails = st.online ? 0 : (prev?.fails || 0) + 1;
       st.friends = st.online ? tools.findFriends(data.friends.map(f => f.name), st.names) : [];
       if (s.notify && st.online && prev && prev.fails >= 2) notify(`${s.name} est de retour`, `${st.players} joueurs sur ${st.max}. Clique pour ouvrir.`, s.id);
@@ -340,6 +348,7 @@ async function launch(serverId, { force = false, retries = 0, hunt = false } = {
     if (err) warnings.push(`${path.basename(server.companion)} ne s'est pas ouvert.`);
   }
   await openFiveM(root, url);
+  waiting = null;
   const start = Date.now();
   server.lastPlayed = start;
   session = { serverId, start, last: start, misses: 0, seen: false, retries, hunt };
@@ -349,8 +358,26 @@ async function launch(serverId, { force = false, retries = 0, hunt = false } = {
   if (discordId()) {
     discord.show(discordId(), { details: (server.discordText || `Joue sur ${server.name}`).padEnd(2), state: pseudo && pseudo.name.length > 1 ? pseudo.name : undefined, start }).catch(() => {});
   }
-  if (data.settings.minimize) win?.minimize();
-  return { ok: true, warnings };
+  // On laisse le temps de voir le décollage.
+  if (data.settings.minimize) setTimeout(() => { if (session?.start === start && win?.isVisible()) win.minimize(); }, 3000);
+  return { ok: true, warnings, steps: [setup && `Pack ${setup.name}`, pseudo && `Pseudo ${pseudo.name}`].filter(Boolean) };
+}
+
+/* ---------- Attendre une place ---------- */
+
+async function checkWaiting() {
+  const w = waiting;
+  if (!w || w.busy) return;
+  const server = data.servers.find(s => s.id === w.serverId);
+  if (!server) { waiting = null; return; }
+  w.busy = true;
+  try {
+    const st = await core.serverStatus(server.address);
+    if (waiting !== w || !core.hasRoom(st)) return;
+    waiting = null;
+    notify(`Une place sur ${server.name}`, 'Orion lance FiveM.', server.id);
+    launchFromOutside(server.id);
+  } finally { w.busy = false; }
 }
 
 // Lancement depuis l'icône ou un raccourci du Bureau.
@@ -457,8 +484,20 @@ const api = {
     if (key === 'startup' && EXE) app.setLoginItemSettings({ openAtLogin: data.settings.startup, path: EXE, args: ['--discret'] });
     save();
   },
-  status: async address => { const { names, ...s } = await core.serverStatus(address); return s; },
+  status: async address => { const { names, icon, iconUrl, ...s } = await core.serverStatus(address); return s; },
   launch: (serverId, o = {}) => launch(serverId, { force: !!o.force, hunt: !!o.hunt }),
+  wait(serverId) {
+    if (serverId && !data.servers.some(s => s.id === serverId)) throw new Error('Ce serveur n\'existe plus.');
+    if (serverId) needRoot();
+    waiting = serverId ? { serverId, busy: false } : null;
+    checkWaiting();
+  },
+  async players(serverId) {
+    const s = data.servers.find(x => x.id === serverId);
+    if (!s) throw new Error('Ce serveur n\'existe plus.');
+    const st = await core.serverStatus(s.address);
+    return (st.names || []).sort((a, b) => a.localeCompare(b));
+  },
   samples: serverId => loadStats()[serverId] || [],
   shortcut(serverId) {
     const s = data.servers.find(x => x.id === serverId);
@@ -745,6 +784,7 @@ app.whenReady().then(() => {
   setInterval(monitor, MONITOR_MS);
   monitor();
   setInterval(reminders, 30000);
+  setInterval(checkWaiting, 15000);
   autoClean();
   setInterval(autoClean, 3600000);
   // Réécrit à chaque démarrage : l'exe a pu être déplacé ou renommé.

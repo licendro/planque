@@ -107,7 +107,7 @@ test('statut direct et cfx', async () => {
   await new Promise(r => srv.listen(0, r));
   const st = await c.serverStatus(`localhost:${srv.address().port}`);
   srv.close();
-  assert.deepEqual({ ...st, ping: 0 }, { online: true, name: 'Los Santos', players: 12, max: 64, pure: 1, ping: 0, names: ['Tony'] });
+  assert.deepEqual({ ...st, ping: 0 }, { online: true, name: 'Los Santos', players: 12, max: 64, pure: 1, ping: 0, icon: null, iconUrl: null, names: ['Tony'] });
   const cfx = await c.serverStatus('abc123', async () => ({ ok: true, json: async () => ({ Data: { hostname: 'X', clients: 3, sv_maxclients: 9, vars: {} } }) }));
   assert.equal(cfx.players, 3);
   // Liste en panne : on passe par l'en-tête de cfx.re
@@ -118,4 +118,15 @@ test('statut direct et cfx', async () => {
   });
   assert.equal(viaJoin.players, 5);
   assert.deepEqual(await c.serverStatus('abc123', async () => ({ ok: false, status: 404 })), { online: false });
+});
+
+test('logo du serveur et place libre', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000', 'hex').toString('base64');
+  const server = icon => async url => ({ ok: true, json: async () => (url.endsWith('info.json') ? { icon, vars: {} } : url.endsWith('players.json') ? [] : { clients: 64, sv_maxclients: 64 }) });
+  const st = await c.serverStatus('1.2.3.4:30120', server(png));
+  assert.equal(st.icon, `data:image/png;base64,${png}`);
+  assert.equal((await c.serverStatus('1.2.3.4:30120', server('"><script>'))).icon, null);
+  assert.equal(c.hasRoom(st), false);
+  assert.equal(c.hasRoom({ ...st, players: 63 }), true);
+  assert.equal(c.hasRoom({ online: false }), false);
 });

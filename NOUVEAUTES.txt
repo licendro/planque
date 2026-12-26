@@ -1,1 +1,1 @@
-FiveM s'ouvre de nouveau normalement (fini l'erreur « launched directly from the shell ») et les clics ne se perdent plus.
+Planète refaite avec jour et nuit, attente automatique d'une place, logos et liste des joueurs, recherche rapide (Ctrl K), temps de jeu et couleurs au choix.
