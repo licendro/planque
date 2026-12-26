@@ -187,3 +187,45 @@ test('pack : archives imbriquées expliquées, fichiers cachés du système igno
   assert.deepEqual(m.files.map(f => f.to), ['plugins/enbseries.ini']);
   assert.deepEqual(m.refused, [{ name: 'P/bonus.zip', reason: 'archive' }]);
 });
+
+const TAR = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'bsdtar';
+const zip = (dir, name) => { const out = path.join(tmp(), name); execFileSync(TAR, ['-a', '-cf', out, '-C', dir, ...fs.readdirSync(dir)]); return out; };
+test('pack : les archives rangées dans le pack sont ouvertes', async t => {
+  try { execFileSync(TAR, ['--version']); } catch { return t.skip('bsdtar absent'); }
+  const root = fivem(), inner = tree(tmp(), { 'mods/ciel.rpf': 'ciel' }), deep = tree(tmp(), {});
+  fs.copyFileSync(zip(inner, 'ciel.zip'), path.join(deep, 'ciel.zip'));
+  const src = tree(tmp(), { 'mods/routes.rpf': 'r', 'mods/cassee.zip': 'pas une archive' });
+  fs.copyFileSync(zip(deep, 'dedans.zip'), path.join(src, 'dedans.zip'));
+  const got = await p.importPack(root, [src]);
+  assert.deepEqual(got.files.map(f => path.basename(f.to)).sort(), ['ciel.rpf', 'routes.rpf']);
+  assert.ok(got.refused.some(r => /cassee/.test(JSON.stringify(r))));
+  assert.ok(fs.existsSync(path.join(src, 'dedans.zip')), 'le dossier du joueur ne change pas');
+});
+
+test('pack : combiner deux packs, même quand l\'un est en place', async () => {
+  const root = fivem(), a = await p.importPack(root, [pack()]);
+  const b = await p.importPack(root, [tree(tmp(), { 'plugins/enbseries.ini': 'du second', 'mods/ciel.rpf': 'ciel' })]);
+  p.applyConfig(root, { pack: a.id, mods: [], reshade: true, enb: true });
+  const both = await p.combine(root, a.id, b.id, 'A + B'), read = f => fs.readFileSync(path.join(root, 'Orion-packs', both.id, 'fichiers', f), 'utf8');
+  assert.equal(read('plugins/enbseries.ini'), 'du second'); assert.equal(read('mods/routes.rpf'), 'routes'); assert.equal(read('mods/ciel.rpf'), 'ciel');
+  assert.equal(read('citizen/common/data/visualsettings.dat'), 'du pack');
+  p.applyConfig(root, { pack: both.id, mods: [], reshade: true, enb: true });
+  assert.equal(fs.readFileSync(path.join(root, 'FiveM.app/mods/ciel.rpf'), 'utf8'), 'ciel');
+  p.applyConfig(root, { original: true, mods: [] });
+  assert.equal(fs.readFileSync(path.join(root, 'FiveM.app/plugins/enbseries.ini'), 'utf8'), 'vieux réglage');
+});
+
+test('pack : réglages ENB lus, modifiés et gardés à la mise à jour', async () => {
+  const root = fivem(), ini = bloom => `[EFFECT]\r\nEnableBloom=${bloom} ; halo\r\nEnableLens = false\r\n[COLOR]\r\nBrightness=1.2\r\nInconnu=3\r\n`;
+  const v1 = await p.importPack(root, [tree(tmp(), { 'plugins/enbseries.ini': ini('true'), 'plugins/enblocal.ini': 'un' })]);
+  assert.deepEqual(p.enbSettings(root, v1.id).map(s => [s.key, s.value]), [['EnableBloom', true], ['EnableLens', false], ['Brightness', 1.2]]);
+  p.applyConfig(root, { pack: v1.id, mods: [], enb: true });
+  p.setEnb(root, v1.id, 'EnableBloom', false); p.setEnb(root, v1.id, 'Brightness', 0.8);
+  assert.equal(fs.readFileSync(path.join(root, 'FiveM.app/plugins/enbseries.ini'), 'latin1'), ini('false').replace('1.2', '0.8'));
+  assert.throws(() => p.setEnb(root, v1.id, 'Brightness', 'x\r\n[A]')); assert.throws(() => p.setEnb(root, v1.id, 'Inconnu', 1));
+  const v2 = await p.importPack(root, [tree(tmp(), { 'plugins/enbseries.ini': ini('true') + 'Nouveau=1', 'plugins/enblocal.ini': 'deux' })]);
+  p.release(root);
+  assert.deepEqual(p.keepSettings(root, v1.id, v2.id), ['enbseries.ini']);
+  assert.equal(p.enbSettings(root, v2.id)[0].value, false);
+  assert.equal(fs.readFileSync(path.join(root, 'Orion-packs', v2.id, 'fichiers/plugins/enblocal.ini'), 'utf8'), 'deux', 'un fichier jamais retouché prend la nouvelle version');
+});

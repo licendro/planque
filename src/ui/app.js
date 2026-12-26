@@ -67,7 +67,7 @@ function openDialog(html, onSubmit) {
   $('form', d).onsubmit = async e => {
     e.preventDefault();
     try {
-      if ((await onSubmit(new FormData(e.target))) !== false) d.close();
+      if ((await onSubmit(new FormData(e.target), e.submitter?.value)) !== false) d.close();
     } catch (err) { toast(err.message, true); }
   };
   $('[data-cancel]', d)?.addEventListener('click', () => d.close());
@@ -85,6 +85,7 @@ const bundle = c => state.packs.find(p => p.id === c?.pack);
 const enbOf = c => bundle(c)?.enb || state.reshade?.enb[0];
 const reshadeOf = c => bundle(c)?.reshade || (state.reshade?.installed ? state.reshade : null);
 const presetsOf = c => [...new Set([...(bundle(c)?.presets || []), ...(state.reshade?.presets || [])])];
+const starsOf = c => (c.stars ? `<span class="stars" role="img" aria-label="${c.stars} étoiles sur 5">${'★'.repeat(c.stars)}</span>` : '');
 const configSummary = c => {
   if (c.original) return 'Tes propres mods, sans pack';
   const b = bundle(c), n = c.mods.length + (b?.textures.length || 0);
@@ -92,7 +93,8 @@ const configSummary = c => {
 };
 const presetName = p => p.split('/').pop().replace(/\.(ini|txt)$/i, '');
 const byId = (list, id) => state[list].find(x => x.id === id);
-const sortedServers = () => [...state.servers].sort((a, b) => b.favorite - a.favorite || b.lastPlayed - a.lastPlayed || a.name.localeCompare(b.name));
+const manual = () => state.servers.some(s => s.order != null);
+const sortedServers = () => [...state.servers].sort((a, b) => manual() ? (a.order ?? 1e9) - (b.order ?? 1e9) || a.name.localeCompare(b.name) : b.favorite - a.favorite || b.lastPlayed - a.lastPlayed || a.name.localeCompare(b.name));
 
 const statusOf = s => state.statuses[s.address];
 const clock = t => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -123,22 +125,55 @@ function render() {
   document.documentElement.dataset.accent = state.settings.accent;
   document.querySelectorAll('#nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.page === (page === 'gallery' ? 'configs' : page)));
   const main = $('#page');
-  const scroll = $('.scroll', main)?.scrollTop, focus = document.activeElement?.dataset?.key;
+  const scroll = $('.scroll, .stack', main)?.scrollTop, open = [...main.querySelectorAll('details[open][data-key]')].map(d => d.dataset.key), focus = document.activeElement?.dataset?.key;
+  const moved = main.dataset.page !== page;
+  main.dataset.page = page;
   main.className = ['play', 'configs', 'characters'].includes(page) ? page : 'single';
+  document.body.classList.toggle('ingame', !!state.playing);
   $('#update').innerHTML = updateBar();
-  main.innerHTML = { play: playPage, configs: configsPage, characters: charactersPage, pseudos: pseudosPage, history: historyPage, repair: repairPage, gallery: galleryPage, settings: settingsPage }[page]();
-  if (scroll && $('.scroll', main)) $('.scroll', main).scrollTop = scroll;
+  main.innerHTML = { play: playPage, configs: configsPage, characters: charactersPage, pseudos: pseudosPage, history: historyPage, explore: explorePage, repair: repairPage, gallery: galleryPage, settings: settingsPage }[page]();
+  for (const k of open) main.querySelector(`details[data-key="${CSS.escape(k)}"]`)?.setAttribute('open', '');
+  if (scroll && !moved && $('.scroll, .stack', main)) $('.scroll, .stack', main).scrollTop = scroll;
   if (focus) main.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus();
   syncPlanet();
   afterRender();
 }
 
 // La planète suit la page ouverte, le serveur choisi et la partie en cours.
+const VIEWS = { explore: 'los-santos', configs: 'vice-city', gallery: 'vice-city', characters: 'san-fierro', pseudos: 'cayo-perico', history: 'las-venturas', repair: 'north-yankton', settings: 'liberty-city' };
+const CITIES = { 'los-santos': 'Los Santos', 'vice-city': 'Vice City', 'liberty-city': 'Liberty City', 'las-venturas': 'Las Venturas', 'san-fierro': 'San Fierro', 'north-yankton': 'North Yankton', 'cayo-perico': 'Cayo Perico' };
+// La bande que l'interface laisse libre : c'est là que se place la planète.
+function freeSpace() {
+  const left = $('#side').getBoundingClientRect().right;
+  if (looking) return { x0: left, x1: innerWidth };
+  const kids = [...$('#page').children].map(k => k.getBoundingClientRect());
+  if (page === 'play' && kids.length > 1) return { x0: Math.round(kids[0].right), x1: Math.round(kids[1].left) };
+  return { x0: Math.round(Math.max(left, ...kids.map(k => k.right))), x1: innerWidth };
+}
+// Cache les panneaux pour profiter de la planète.
+let looking = false;
+function look(on) {
+  looking = on;
+  document.body.classList.toggle('looking', on);
+  $('#look').setAttribute('aria-pressed', on);
+  syncPlanet();
+}
+// La 3D se charge après l'interface : la fenêtre s'ouvre sans l'attendre.
+let planetAsked = false;
+function loadPlanet() {
+  if (planetAsked || !state.settings.planet || state.playing) return;
+  planetAsked = true;
+  const s = document.createElement('script');
+  s.src = 'scene.js';
+  s.onload = () => { window.planet?.onSelect(id => { look(false); actions.server(id); }); syncPlanet(); };
+  setTimeout(() => document.body.append(s), 60);
+}
 function syncPlanet() {
-  document.body.classList.toggle('no-planet', !window.planet || !state.settings.planet);
+  loadPlanet();
+  document.body.classList.toggle('no-planet', !state.settings.planet || window.planet === null);
   window.planet?.update({
     servers: state.servers.map(s => ({ id: s.id, universe: s.universe, online: !!statusOf(s)?.online, label: s.name + (statusOf(s)?.online ? `, ${plural(statusOf(s).players, 'joueur')}` : '') })),
-    selected: serverId, page: page === 'play' ? 'play' : 'back', on: state.settings.planet, busy: !!state.playing, sky: state.settings.sky, quality: state.settings.quality
+    selected: serverId, page: page === 'play' ? 'play' : page, view: VIEWS[page], space: freeSpace(), on: state.settings.planet, busy: !!state.playing, sky: state.settings.sky, quality: state.settings.quality
   });
 }
 
@@ -181,7 +216,7 @@ function playPage() {
   if (!byId('servers', serverId)) serverId = servers[0]?.id || null;
   const item = s => {
     const st = statusOf(s), p = byId('pseudos', s.pseudoId);
-    return `<button class="item" data-do="server" data-id="${s.id}" data-key="s${s.id}" ${s.id === serverId ? 'aria-current="true"' : ''}>
+    return `<button class="item" data-do="server" draggable="true" data-id="${s.id}" data-key="s${s.id}" ${s.id === serverId ? 'aria-current="true"' : ''}>
       ${logo(s)}<span class="name"><i class="star${st?.online ? ' on' : ''}"></i>${esc(s.name)}${s.favorite ? '<svg class="fav" viewBox="0 0 16 16" role="img" aria-label="Favori"><path d="M8 1l2.1 4.6 4.9.6-3.6 3.4.9 5L8 12.2 3.7 14.6l.9-5L1 6.2l4.9-.6z"/></svg>' : ''}</span>
       <span class="count">${st?.online ? `${st.players}/${st.max}` : ''}</span>
       <span class="sub">${st?.friends.length ? `<b class="friend">${esc(st.friends.join(', '))}</b>` : esc([p?.name, byId('configs', s.configId)?.name].filter(Boolean).join(', ') || 'Pseudo et pack inchangés')}</span></button>`;
@@ -189,7 +224,7 @@ function playPage() {
   const folders = [...new Set(servers.map(s => s.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const loose = servers.filter(s => !s.folder).map(item).join('');
   const rail = loose + folders.map(f => `<h3>${esc(f)}</h3>${servers.filter(s => s.folder === f).map(item).join('')}`).join('');
-  return `<aside class="rail">${rail}<button class="btn" data-do="editServer">Ajouter un serveur</button><button class="btn quiet" data-do="addShare">Coller un code de partage</button></aside>${serverDetail()}`;
+  return `<aside class="rail">${rail}<button class="btn" data-do="editServer">Ajouter un serveur</button><button class="btn quiet" data-do="favorites" ${state.rootOk ? '' : 'disabled'}>Importer mes favoris FiveM</button><button class="btn quiet" data-do="addShare">Coller un code de partage</button>${manual() ? '<button class="btn quiet" data-do="autoOrder">Trier automatiquement</button>' : ''}</aside>${serverDetail()}`;
 }
 
 function statusLine(s) {
@@ -248,13 +283,10 @@ function serverDetail() {
       ${crowd(s)}${s.reboots ? `<p class="muted">${esc(rebootLine(s))}</p>` : ''}
       ${statusOf(s)?.friends.length ? `<p class="friend">En ligne : ${esc(statusOf(s).friends.join(', '))}</p>` : ''}</div>
       <div class="row">
-        <button class="btn quiet" data-do="favorite" data-key="fav">${s.favorite ? 'Retirer des favoris' : 'Mettre en favori'}</button>
-        ${s.discord || statusOf(s)?.discord ? '<button class="btn quiet" data-do="discord">Discord</button>' : ''}
+        <button class="btn" data-do="favorite" data-key="fav" aria-pressed="${s.favorite}">${s.favorite ? 'Favori' : 'Mettre en favori'}</button>
+        ${s.discord || statusOf(s)?.discord ? '<button class="btn" data-do="discord">Discord</button>' : ''}
         <button class="btn" data-do="editServer" data-id="${s.id}">Modifier</button>
       </div></div>
-      <div class="row links">
-        <label class="line"><input type="checkbox" class="switch" data-change="notifyServer" data-key="notify" ${s.notify ? 'checked' : ''}>M'avertir des retours et des reboots</label>
-        <button class="btn quiet" data-do="share">Partager</button><button class="btn quiet" data-do="shortcut">Raccourci sur le Bureau</button></div>
     <div class="callsign"><h2>Pseudo</h2><strong>${esc(p?.name || 'Celui de FiveM')}</strong><span class="hint">Changer</span>
       <select data-change="usePseudo" data-key="pseudo" aria-label="Pseudo sur ce serveur">
         <option value="">Garder le pseudo de FiveM</option>
@@ -267,7 +299,11 @@ function serverDetail() {
     ${pureAlert(s, c)}${enbAlert(c)}${reshadeAlert(c)}
     <div><h2>Réglages du jeu</h2><div class="choices"><select class="field" data-change="gfx" data-key="gfx" aria-label="Profil graphique">
       ${options([['', 'Mes réglages du jeu'], ['fps', 'FPS : le plus fluide'], ['equilibre', 'Équilibré'], ['beau', 'Beau : tout au maximum']], s.gfx)}</select></div>
-      ${s.gfx && !state.gfxReady ? '<p class="warn">Lance FiveM une première fois : le profil s\'appliquera au lancement suivant.</p>' : ''}</div>
+      ${s.gfx && !state.gfxReady ? '<p class="warn">Lance FiveM une première fois : le profil s\'appliquera au lancement suivant.</p>' : ''}
+      ${gpu && gpu.profile !== s.gfx ? `<div class="advice"><p>Conseillé pour ta ${esc(gpu.name)} : <b>${GFX_NAMES[gpu.profile]}</b></p><button class="btn" data-do="takeAdvice">Utiliser</button></div>` : ''}</div>
+    <div><h2>Ce serveur</h2><label class="line"><input type="checkbox" class="switch" data-change="notifyServer" data-key="notify" ${s.notify ? 'checked' : ''}>M'avertir des retours et des reboots</label>
+      ${s.build ? `<p class="muted">Version du jeu : ${esc(s.build)}. Tu seras prévenu si elle change.</p>` : ''}
+      <div class="choices"><button class="btn" data-do="compare" ${state.servers.length > 1 ? '' : 'disabled'}>Comparer</button><button class="btn" data-do="resources">Ressources</button><button class="btn" data-do="share">Partager</button><button class="btn" data-do="shortcut">Raccourci sur le Bureau</button></div></div>
     <div><h2>Affluence sur 24 h</h2><div id="chart" data-id="${s.id}"></div></div>
     ${s.note ? `<div><h2>Notes</h2><p class="note">${esc(s.note)}</p></div>` : ''}
   </div>
@@ -278,7 +314,7 @@ function serverDetail() {
 function configsPage() {
   if (!byId('configs', configId)) configId = state.configs[0]?.id || null;
   const c = byId('configs', configId), off = state.rootOk && !importing ? '' : 'disabled';
-  const rail = state.configs.map(x => `<button class="item" data-do="config" data-id="${x.id}" data-key="k${x.id}" ${x.id === configId ? 'aria-current="true"' : ''}><span class="name">${esc(x.name)}</span><span class="sub">${esc(configSummary(x))}</span></button>`).join('');
+  const rail = state.configs.map(x => `<button class="item" data-do="config" data-id="${x.id}" data-key="k${x.id}" ${x.id === configId ? 'aria-current="true"' : ''}><span class="name">${esc(x.name)} ${starsOf(x)}</span><span class="sub">${esc(configSummary(x))}</span></button>`).join('');
   const aside = `<aside class="rail">${rail}<button class="btn" data-do="importPack" data-id="folder" ${off}>${importing ? 'Import en cours…' : 'Importer un dossier'}</button><button class="btn" data-do="importPack" data-id="archive" ${off}>Importer une archive</button><button class="btn quiet" data-do="newConfig">Pack vide</button></aside>`;
   if (!c) return `${aside}<section class="detail"><div class="empty">${missingRoot()}<h1>Aucun pack</h1><p class="muted">Glisse ici le dossier ou l'archive d'un pack graphique FiveM. Orion range l'ENB, ReShade, les textures et les visuels au bon endroit.</p></div></section>`;
   const b = bundle(c), enb = enbOf(c), rs = reshadeOf(c), presets = presetsOf(c);
@@ -291,20 +327,25 @@ function configsPage() {
   return `${aside}<section class="detail"><div class="scroll">
     ${missingRoot()}
     <div><input type="text" class="title-input" data-change="renameConfig" data-key="cname" aria-label="Nom du pack" maxlength="40" value="${esc(c.name)}">
-      <p class="muted">${used.length ? `Utilisé sur ${esc(used.join(', '))}` : 'Utilisé sur aucun serveur pour le moment'}</p></div>
+      <p class="muted">${used.length ? `Utilisé sur ${esc(used.join(', '))}` : 'Utilisé sur aucun serveur pour le moment'}</p>
+      <div class="rate" role="group" aria-label="Ma note">${[1, 2, 3, 4, 5].map(n => `<button data-do="rate" data-id="${n}" data-key="r${n}" aria-label="${plural(n, 'étoile')}" aria-pressed="${c.stars === n}" class="${n <= c.stars ? 'on' : ''}">★</button>`).join('')}</div></div>
+    ${packPhotos(c)}
     ${c.pack && !b ? '<div class="alert"><p>Les fichiers de ce pack ont disparu du disque. Importe-le à nouveau.</p></div>' : ''}
-    ${b ? `<div><h2>Contenu du pack</h2><p class="muted">${esc([b.enb && `ENB ${b.enb.version}`, b.reshade && `ReShade ${b.reshade.version}`, b.presets.length && plural(b.presets.length, 'preset'), b.textures.length && `textures et mods : ${b.textures.join(', ')}`, b.citizen && `${plural(b.citizen, 'fichier')} de visuels (dossier citizen)`].filter(Boolean).join('. ') || `${b.files} fichiers`)}. ${size(b.size)}.</p></div>` : ''}
+    ${b ? `<div><h2>Contenu du pack</h2><p class="muted sentence">${esc([b.enb && `ENB ${b.enb.version}`, b.reshade && `ReShade ${b.reshade.version}`, b.presets.length && plural(b.presets.length, 'preset'), b.textures.length && `textures et mods : ${b.textures.join(', ')}`, b.citizen && `${plural(b.citizen, 'fichier')} de visuels (dossier citizen)`].filter(Boolean).join('. ') || `${b.files} fichiers`)}. ${size(b.size)}.</p></div>` : ''}
     ${c.original ? '<p>Retire le pack en place et remet tes propres mods, ton ENB et ton ReShade comme avant.</p>' : `<div class="switches"><h2>ENB et ReShade</h2>
       ${enb ? `<label class="line"><input type="checkbox" class="switch" data-change="toggleEnb" data-key="enb" ${c.enb ? 'checked' : ''}>Activer ENB ${esc(enb.version)}</label>` : ''}
       ${rs ? `<div class="row"><label class="line"><input type="checkbox" class="switch" data-change="toggleReshade" data-key="rs" ${c.reshade ? 'checked' : ''}>Activer ReShade ${esc(rs.version || '')}</label>
       ${c.reshade ? `<select class="field" data-change="preset" data-key="preset" aria-label="Preset ReShade"><option value="">Garder le dernier preset utilisé</option>
-        ${[...new Set([...presets, ...(c.preset ? [c.preset] : [])])].map(p => `<option value="${esc(p)}" ${p === c.preset ? 'selected' : ''}>${esc(presetName(p))}${presets.includes(p) ? '' : ' (introuvable)'}</option>`).join('')}</select><button class="btn" data-do="gallery">Galerie des presets</button>` : ''}</div>` : ''}
+        ${[...new Set([...presets, ...(c.preset ? [c.preset] : [])])].map(p => `<option value="${esc(p)}" ${p === c.preset ? 'selected' : ''}>${esc(presetName(p))}${presets.includes(p) ? '' : ' (introuvable)'}</option>`).join('')}</select><button class="btn" data-do="gallery">Galerie des presets</button></div><div class="row"><label class="line">La nuit, de 20 h à 7 h<select class="field" data-change="presetNight" data-key="night">${options([['', 'Le même preset'], ...presets.map(p => [p, presetName(p)])], c.presetNight)}</select></label>` : ''}</div>` : ''}
       ${enb || rs ? '' : '<p class="muted">Ni ENB ni ReShade ici. Importe un pack qui en contient, ou installe-les dans le dossier plugins de FiveM.</p><div><button class="btn" data-do="folder" data-id="plugins">Ouvrir le dossier plugins</button></div>'}</div>
-    ${enbAlert(c)}${reshadeAlert(c)}
+    ${enbAlert(c)}${reshadeAlert(c)}${enbPanel(c)}
     <div><div class="row spread"><h2>Textures et mods ajoutés à la main</h2><button class="btn" data-do="importMods" ${state.rootOk ? '' : 'disabled'}>Ajouter des fichiers</button></div>
       ${rows ? `<table>${rows}</table>` : '<p class="muted">Aucun fichier. Glisse des .rpf ou .asi seuls dans cette fenêtre pour les ajouter à ce pack.</p>'}
       ${gone.length ? `<p class="warn">Introuvables sur le disque : ${esc(gone.map(g => g.split('/').pop()).join(', '))}</p>` : ''}</div>`}
-  </div><div class="go"><div class="row"><button class="btn quiet" data-do="copyConfig">Dupliquer</button><button class="btn quiet" data-do="removeConfig">Supprimer le pack</button></div>
+    <label class="noted"><h2>Ma note sur ce pack</h2><textarea data-change="packNote" data-key="pnote" maxlength="1000" placeholder="Beau la nuit, mais 10 FPS de moins">${esc(c.note)}</textarea></label>
+    <div><h2>Gérer ce pack</h2><div class="choices">${b ? `<button class="btn" data-do="updatePack">Installer une nouvelle version</button><button class="btn" data-do="combine" ${state.configs.some(x => x.pack && x.pack !== c.pack) ? '' : 'disabled'}>Combiner avec un autre</button>` : ''}
+      <button class="btn" data-do="copyConfig">Dupliquer</button><button class="btn quiet" data-do="removeConfig">Supprimer</button></div></div>
+  </div><div class="go"><p class="muted">${c.original ? '' : esc(configSummary(c))}</p>
     <button class="btn" data-do="applyConfig" ${state.rootOk ? '' : 'disabled'}>Appliquer sans jouer</button></div></section>`;
 }
 
@@ -319,8 +360,8 @@ function pseudosPage() {
     <p class="muted">Si Steam est ouvert ou si un pseudo est déjà écrit dans les réglages de FiveM, FiveM peut le garder à la place du tien. Certains serveurs utilisent aussi le nom de ton personnage.</p>
     <h2>Mes amis</h2>
     ${state.friends.length ? `<table>${state.friends.map(f => {
-      const on = state.servers.filter(s => statusOf(s)?.friends.includes(f.name)).map(s => s.name).join(', ');
-      return `<tr><td class="file"><b>${esc(f.name)}</b><br><span class="${on ? 'friend' : 'muted'}">${esc(on ? `Sur ${on}` : 'Pas vu sur tes serveurs')}</span></td><td><button class="btn quiet" data-do="removeFriend" data-id="${f.id}">Retirer</button></td></tr>`;
+      const there = sortedServers().filter(s => statusOf(s)?.friends.includes(f.name)), where = there[0], on = there.map(s => s.name).join(', ');
+      return `<tr><td class="file"><b>${esc(f.name)}</b><br><span class="${on ? 'friend' : 'muted'}">${esc(on ? `Sur ${on}` : 'Pas vu sur tes serveurs')}</span></td><td>${where ? `<button class="btn primary" data-do="joinFriend" data-id="${where.id}" ${state.rootOk ? '' : 'disabled'}>Rejoindre</button>` : ''}<button class="btn quiet" data-do="removeFriend" data-id="${f.id}">Retirer</button></td></tr>`;
     }).join('')}</table>` : ''}
     <p class="muted">Écris le nom qu'ils utilisent sur FiveM. Tu es prévenu quand ils arrivent sur un de tes serveurs, sauf si les noms sont masqués. FiveM les masque sur les liens cfx.re : si tu connais l'adresse IP du serveur, utilise-la à la place.</p>
     <div><button class="btn" data-do="addFriend">Ajouter un ami</button></div></div>`;
@@ -443,6 +484,7 @@ function settingsPage() {
 /* ---------- Affluence et galerie ---------- */
 
 async function afterRender() {
+  extras();
   document.querySelectorAll('[data-compare]').forEach(el => setCompare(el));
   const box = $('#chart');
   if (box) {
@@ -580,7 +622,7 @@ function serverDialog(s) {
     <div class="fields"><label>Dossier<input type="text" name="folder" maxlength="40" list="folders" placeholder="RP, PVP, drift…" value="${esc(s?.folder)}"></label>
     <datalist id="folders">${[...new Set(state.servers.map(x => x.folder).filter(Boolean))].map(f => `<option value="${esc(f)}">`).join('')}</datalist>
     <label>Heures de reboot<input type="text" name="reboots" maxlength="200" placeholder="6h, 18h30" value="${esc(s?.reboots)}"></label></div>
-    <label>Ville sur la planète<select class="field" name="universe">${options(Object.entries(window.UNIVERSES || {}).map(([k, u]) => [k, u.name]), s?.universe || 'los-santos')}</select></label>
+    <label>Ville sur la planète<select class="field" name="universe">${options(Object.entries(CITIES), s?.universe || 'los-santos')}</select></label>
     <label>Texte du statut Discord<input type="text" name="discordText" maxlength="100" placeholder="Patrouille à Los Santos" value="${esc(s?.discordText)}"></label>
     <label>Lien Discord<input type="text" name="discord" placeholder="https://discord.gg/…" value="${esc(s?.discord)}"></label>
     <label>Notes<textarea name="note" maxlength="2000" placeholder="Règles, touches, nom du perso…">${esc(s?.note)}</textarea></label>
@@ -709,6 +751,23 @@ const actions = {
   favorite: () => saveServer({ favorite: !byId('servers', serverId).favorite }),
   discord: () => { const s = byId('servers', serverId); call('openLink', s.discord || statusOf(s).discord); },
   useConfig: id => saveServer({ configId: id || null }),
+  rate: n => saveConfig({ stars: byId('configs', configId).stars === +n ? 0 : +n }),
+  packShots: () => run(async () => { if (await call('pickShots', `pack:${configId}`)) photos.delete(configId); }),
+  swapPack: () => run(async () => { await call('swapShots', `pack:${configId}`); photos.delete(configId); }),
+  updatePack: () => openDialog(`<h2>Installer une nouvelle version</h2><p>Le nom, ta note, les serveurs et les réglages que tu as retouchés sont gardés. L'ancienne version part à la corbeille.</p>
+    <div class="row foot"><button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn" name="kind" value="folder">Un dossier</button><button class="btn primary" name="kind" value="archive">Une archive</button></div>`,
+    async (_f, kind) => { const id = configId, files = await call('pickPack', kind); if (!files) return; const r = await call('updatePack', id, files); enbCache.delete(id); toast(`Pack mis à jour.${r.kept.length ? ` Réglages gardés : ${r.kept.join(', ')}.` : ''}`); await refresh(); }),
+  combine: () => { const c = byId('configs', configId); openDialog(`<h2>Combiner ${esc(c.name)}</h2><p>Orion crée un nouveau pack avec les fichiers des deux. Les packs d'origine ne changent pas.</p>
+    <label>Avec<select class="field" name="other">${options(state.configs.filter(x => x.pack && x.pack !== c.pack).map(x => [x.id, x.name]))}</select></label><p class="muted">Si un fichier existe dans les deux, celui du pack choisi ici est gardé.</p>
+    <div class="row foot"><button type="button" class="btn quiet" data-cancel>Annuler</button><button class="btn primary">Créer le pack</button></div>`, async f => { configId = await call('combinePacks', configId, f.get('other')); toast('Nouveau pack créé'); await refresh(); }); },
+  joinFriend: id => { page = 'play'; serverId = id; render(); play(id); },
+  takeAdvice: () => saveServer({ gfx: gpu.profile }),
+  autoOrder: () => run(() => call('orderServers', [])),
+  favorites: () => run(favoritesDialog),
+  compare: () => compareDialog(),
+  resources: () => run(resourcesDialog),
+  exploreAdd: address => run(async () => { const s = explored.list.find(x => x.address === address); await call('addServers', [{ address, name: s.name }]); s.added = true; toast(`${s.name} est dans tes serveurs`); }),
+  exploreAgain: () => loadExplore(),
   newConfig: () => run(async () => { configId = await call('put', 'configs', { name: 'Nouveau pack', mods: [], reshade: false, enb: true }); }),
   copyConfig: () => run(async () => { const c = byId('configs', configId); configId = await call('put', 'configs', { ...c, id: undefined, name: `${c.name} (copie)` }); }),
   removeConfig: () => { const c = byId('configs', configId); confirmDialog(`Supprimer ${c.name} ?`, c.pack ? 'Les fichiers du pack partent à la corbeille et FiveM retrouve ses fichiers d\'origine.' : 'Les fichiers ajoutés à la main restent sur ton PC.', 'Supprimer', () => call('removeConfig', c.id)); },
@@ -733,6 +792,10 @@ const changes = {
     const c = byId('configs', configId), rest = c.mods.filter(m => m.toLowerCase() !== el.dataset.id.toLowerCase());
     saveConfig({ mods: el.checked ? [...rest, el.dataset.id] : rest });
   },
+  presetNight: el => saveConfig({ presetNight: el.value || null }),
+  packNote: el => saveConfig({ note: el.value }),
+  enbKey: el => run(async () => { try { await call('setEnb', configId, el.dataset.id, el.type === 'checkbox' ? el.checked : Number(el.value)); } finally { enbCache.set(configId, await call('enb', configId)); } }),
+  explore: el => { filters[el.dataset.field] = el.type === 'checkbox' ? el.checked : el.value; loadExplore(); },
   toggleEnb: el => saveConfig({ enb: el.checked }),
   toggleReshade: el => saveConfig({ reshade: el.checked }),
   preset: el => saveConfig({ preset: el.value || null }),
@@ -746,7 +809,7 @@ const changes = {
   }
 };
 
-$('#nav').onclick = e => { const p = e.target.dataset.page; if (p) { page = p; refresh(); if (p === 'repair') loadRepair(); } };
+$('#nav').onclick = e => { const p = e.target.closest('button')?.dataset.page; if (p) { page = p; if (looking) look(false); refresh(); if (p === 'repair') loadRepair(); } };
 $('#update').addEventListener('click', e => { if (e.target.closest('[data-do]')) actions.installUpdate(); });
 $('#page').addEventListener('input', e => { if (e.target.matches('[data-compare]')) setCompare(e.target); });
 $('#page').addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b && !b.disabled) actions[b.dataset.do](b.dataset.id); });
@@ -771,7 +834,9 @@ document.addEventListener('drop', e => {
   if (files.length) { page = 'configs'; run(() => (files.every(f => /\.(rpf|asi)$/i.test(f)) ? importFiles(files) : importPack(files))); }
 });
 window.addEventListener('focus', () => { if (state && !$('#dialog').open && !document.activeElement?.matches('select,input,textarea')) refresh(); });
-window.planet?.onSelect(id => actions.server(id));
+addEventListener('resize', () => { if (state) syncPlanet(); });
+$('#look').onclick = () => look(!looking);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && looking && !$('dialog[open]')) look(false); });
 // Redessiner pendant une saisie effacerait le texte pas encore enregistré : on attend la fin.
 let owed = false;
 window.orion.onChanged(() => { if (document.activeElement?.matches('#page input[type=text], #page textarea')) owed = true; else refresh(); });
@@ -779,4 +844,3 @@ $('#page').addEventListener('focusout', () => { if (owed) setTimeout(() => { owe
 window.orion.on('open-server', id => actions.openServer(id));
 window.orion.on('crashed', c => refresh().then(() => { if (!$('#dialog').open) crashDialog(c); }));
 window.orion.onAskClose(id => { page = 'play'; serverId = id; play(id); });
-refresh();

@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
-const { spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const { pipeline } = require('stream/promises');
 const crypto = require('crypto');
 const core = require('./core');
@@ -64,6 +64,24 @@ function applyGfx({ profile, perso, screen }, file = gfxFile()) {
   if (next !== xml) core.safeWrite(file, next, 'utf8');
   return true;
 }
+
+/* ---------- Conseil selon la carte graphique ---------- */
+
+// Profil conseillé d'après le nom de la carte donné par le navigateur. Rien n'est changé sans l'accord du joueur.
+function gpuAdvice(renderer) {
+  const name = String(renderer || '').replace(/^ANGLE \([^,]*, */, '').replace(/ *(\(0x|Direct3D|OpenGL|vs_).*$/i, '').replace(/\((R|TM)\)/gi, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  let m, profile = null;
+  if (/swiftshader|llvmpipe|basic render/i.test(name)) return null;
+  if ((m = name.match(/RTX (\d)0(\d)0/i))) profile = +m[2] >= 7 || (+m[1] >= 3 && +m[2] >= 6) ? 'beau' : 'equilibre';
+  else if ((m = name.match(/GTX (\d{3,4})/i))) profile = +m[1] >= 1070 && +m[1] < 1600 || +m[1] >= 1660 ? 'equilibre' : 'fps';
+  else if ((m = name.match(/RX (\d{4})/i))) profile = +m[1] % 1000 >= 700 && +m[1] >= 6000 ? 'beau' : +m[1] % 1000 >= 600 ? 'equilibre' : 'fps';
+  else if (/RX \d{3}\b|Vega \d{1,2}\b|GeForce (MX|GT) ?\d|Intel.*(HD|UHD|Iris)|Radeon( Graphics)?$/i.test(name)) profile = 'fps';
+  else if (/Arc.*[AB][57]\d0/i.test(name)) profile = 'equilibre';
+  return profile && { name, profile };
+}
+
+// Preset ReShade du moment : celui de nuit entre 20 h et 7 h, s'il y en a un.
+const presetAt = (c, hour = new Date().getHours()) => (c.presetNight && (hour >= 20 || hour < 7) ? c.presetNight : c.preset);
 
 /* ---------- Temps de jeu ---------- */
 
@@ -144,12 +162,15 @@ function readEnd(file, bytes = 400000) {
 }
 const lastLog = root => filesByDate(appDir(root, 'logs'), /^CitizenFX_log.*\.log$/i)[0] || null;
 
+const explained = new Map();
 // Un crash = un fichier .dmp. Les doubles « -full » sont ignorés.
 function listCrashes(root) {
   const logs = filesByDate(appDir(root, 'logs'), /^CitizenFX_log.*\.log$/i);
   return filesByDate(appDir(root, 'crashes'), /\.dmp$/i).filter(d => !/-full\.dmp$/i.test(d.file)).slice(0, 10).map(d => {
-    const log = logs.filter(l => l.time >= d.time - 60000).at(-1);
-    return { time: d.time, ...explainLog(log ? readEnd(log.file) : '') };
+    const log = logs.filter(l => l.time >= d.time - 60000).at(-1), key = log ? `${log.file}|${log.time}` : '';
+    // Un journal déjà lu n'est pas relu à chaque affichage.
+    if (!explained.has(key)) { if (explained.size > 50) explained.clear(); explained.set(key, explainLog(log ? readEnd(log.file) : '')); }
+    return { time: d.time, ...explained.get(key) };
   });
 }
 const crashedSince = (root, time) => filesByDate(appDir(root, 'crashes'), /\.dmp$/i).some(d => d.time >= time);
@@ -246,29 +267,16 @@ async function downloadUpdate(update, dest, fetchImpl = fetch) {
     if (hash.digest('hex') !== update.sha256) throw new Error('La mise à jour téléchargée est abîmée. Elle n\'a pas été installée.');
   } catch (e) {
     fs.rmSync(dest, { force: true });
-    if (['EPERM', 'EACCES', 'EROFS', 'ENOENT'].includes(e.code)) throw new Error('Orion ne peut pas écrire dans son dossier. Déplace Orion.exe ailleurs, par exemple sur le Bureau.');
+    if (['EPERM', 'EACCES', 'EROFS', 'ENOENT'].includes(e.code)) throw new Error('Orion ne peut pas écrire la mise à jour sur le disque. Vérifie ton antivirus, puis réessaie.');
     if (e.code === 'ENOSPC') throw new Error('Il n\'y a plus assez de place sur le disque pour la mise à jour.');
     throw e;
   }
 }
 
-// Windows verrouille un exe tant qu'il tourne. Un petit assistant attend donc sa fermeture,
-// met le nouveau à la place d'un seul coup, puis rouvre le launcher si on le demande.
-// Les chemins passent par l'environnement : aucun caractère spécial ne peut casser la commande.
-const SWAP = [
-  "$e = $env:ORION_EXE; $n = $env:ORION_NOUVEAU; $a = $e + '.ancien'",
-  'for ($i = 0; $i -lt 240; $i++) { try { [IO.File]::Replace($n, $e, $a); break } catch { $_ | Out-File ($env:TEMP + \'\\orion-maj.log\'); Start-Sleep -Milliseconds 500 } }',
-  'Remove-Item -LiteralPath $a -Force -ErrorAction SilentlyContinue',
-  "if ($env:ORION_ROUVRIR -eq '1') { Start-Process -FilePath $e }"
-].join('; ');
-function swapWhenClosed(exe, fresh, reopen) {
-  // Sans les variables de l'exe portable, le nouveau croirait être déjà déballé.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('PORTABLE_')));
-  Object.assign(env, { ORION_EXE: exe, ORION_NOUVEAU: fresh, ORION_ROUVRIR: reopen ? '1' : '0' });
-  const system = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
-  // PowerShell lancé en « detached » s'arrête aussitôt, et un enfant direct meurt avec nous : « start » le rend indépendant.
-  spawnSync(path.join(system, 'cmd.exe'), ['/d', '/c', `start "" /b "${path.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe')}" -NoProfile -NonInteractive -Command "${SWAP}"`],
-    { cwd: path.dirname(exe), env, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, timeout: 10000 });
+// Orion est installé : la nouvelle version est un installateur qui attend la fermeture d'Orion,
+// remplace ses fichiers sans rien demander, puis le rouvre si on le souhaite.
+function installWhenClosed(installer, reopen) {
+  spawn(installer, ['--updated', '/S', ...(reopen ? ['--force-run'] : [])], { detached: true, stdio: 'ignore', cwd: path.dirname(installer) }).unref();
 }
 
 /* ---------- Discord ---------- */
@@ -280,7 +288,7 @@ class Discord {
     head.writeUInt32LE(op, 0); head.writeUInt32LE(body.length, 4);
     return Buffer.concat([head, body]);
   }
-  async show(clientId, { details, state, start }) {
+  async show(clientId, { details, state, start, buttons }) {
     this.clear();
     for (let i = 0; i < 10; i++) {
       const ok = await new Promise(resolve => {
@@ -291,7 +299,7 @@ class Discord {
         s.once('connect', () => s.write(this.frame(0, { v: 1, client_id: clientId })));
         s.once('data', () => {
           s.setTimeout(0);
-          s.write(this.frame(1, { cmd: 'SET_ACTIVITY', nonce: crypto.randomUUID(), args: { pid: process.pid, activity: { details, state, timestamps: { start } } } }));
+          s.write(this.frame(1, { cmd: 'SET_ACTIVITY', nonce: crypto.randomUUID(), args: { pid: process.pid, activity: { details, state, timestamps: { start }, buttons: buttons?.length ? buttons : undefined } } }));
           s.on('data', () => {});
           this.socket = s;
           resolve(true);
@@ -305,6 +313,6 @@ class Discord {
 }
 
 module.exports = {
-  GFX, playedSeconds, gfxFile, captureGfx, applyGfx, setTags, parseTimes, nextReboot, findFriends, explainLog, listCrashes, crashedSince, clearCrashes,
-  lastLog, readEnd, redact, huntStart, huntAnswer, encodeShare, decodeShare, serviceStatus, newer, checkUpdate, downloadUpdate, swapWhenClosed, Discord
+  GFX, gpuAdvice, presetAt, playedSeconds, gfxFile, captureGfx, applyGfx, setTags, parseTimes, nextReboot, findFriends, explainLog, listCrashes, crashedSince, clearCrashes,
+  lastLog, readEnd, redact, huntStart, huntAnswer, encodeShare, decodeShare, serviceStatus, newer, checkUpdate, downloadUpdate, installWhenClosed, Discord
 };

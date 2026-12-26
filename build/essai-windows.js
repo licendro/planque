@@ -30,8 +30,44 @@ class F { static void Main(string[] a) {
     root, configs: [{ id: 'c', name: 'Test', mods: ['mods/a.rpf'] }, { id: 'o', name: 'FiveM d\'origine', mods: [], reshade: false, enb: false }], pseudos: [{ id: 'p', name: 'Grognard' }],
     servers: [{ id, name: 'Essai', address: '127.0.0.1:30120', configId: 'c', pseudoId: 'p', gfx: 'fps' }, { id: id2, name: 'Origine', address: '127.0.0.1:30121', configId: 'o' }]
   }));
-  const exe = path.join(dir, 'Orion.exe');
-  fs.copyFileSync(path.join(__dirname, '..', 'dist', 'Orion.exe'), exe);
+  // L'installateur remplace l'ancien exe portable : même nom, même endroit, sans question.
+  const setup = path.join(dir, 'Orion.exe'), exe = path.join(process.env.LOCALAPPDATA, 'Programs', 'orion', 'orion-launcher.exe'), desktop = path.join(os.homedir(), 'Desktop');
+  fs.copyFileSync(path.join(__dirname, '..', 'dist', 'Orion.exe'), setup);
+  const running = () => execFileSync('tasklist', ['/FI', 'IMAGENAME eq orion-launcher.exe', '/NH']).toString().includes('orion-launcher.exe');
+  const stop = async () => { try { execFileSync('taskkill', ['/F', '/T', '/IM', 'orion-launcher.exe'], { stdio: 'ignore' }); } catch { /* déjà fermé */ } await wait(1500); };
+  const link = (name, js) => execFileSync('powershell', ['-NoProfile', '-Command', `$l=(New-Object -ComObject WScript.Shell).CreateShortcut('${path.join(desktop, name)}');${js}`]).toString().trim();
+  const same = (a, b) => assert.equal(fs.realpathSync.native(a).toLowerCase(), fs.realpathSync.native(b).toLowerCase());
+  fs.mkdirSync(desktop, { recursive: true });
+  link('Mon serveur.lnk', `$l.TargetPath='${setup}';$l.Arguments='--serveur=${id}';$l.Save()`);
+  spawn(setup, [], { detached: true, stdio: 'ignore' }).unref();
+  await until('installé puis ouvert tout seul', () => fs.existsSync(exe) && fs.existsSync(saved) && running());
+  await wait(4000);
+  same(link('Mon serveur.lnk', '$l.TargetPath'), exe);
+  assert.equal(link('Mon serveur.lnk', '$l.Arguments'), `--serveur=${id}`);
+  console.log('ok : ancien raccourci de serveur redirigé vers Orion installé');
+  await stop();
+  // Temps entre le double-clic et une page prête, trois fois
+  const opening = async (file, port) => {
+    const from = Date.now();
+    spawn(file, [`--remote-debugging-port=${port}`], { detached: true, stdio: 'ignore' }).unref();
+    for (;;) {
+      try { if ((await (await fetch(`http://127.0.0.1:${port}/json`)).json()).some(p => p.type === 'page' && p.title === 'Orion')) return Date.now() - from; } catch { /* pas encore */ }
+      if (Date.now() - from > 90000) throw new Error('Orion ne s\'ouvre pas');
+      await wait(50);
+    }
+  };
+  const times = [];
+  for (let i = 0; i < 3; i++) { times.push(await opening(exe, 9340 + i)); await stop(); }
+  console.log(`mesure : Orion installé s'ouvre en ${times.join(', ')} ms`);
+  // Même mesure avec la dernière version portable publiée (information seulement)
+  try {
+    const old = path.join(dir, 'ancien.exe'), r = await fetch('https://github.com/licendro/planque/releases/download/v2.1.3/Orion.exe');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    fs.writeFileSync(old, Buffer.from(await r.arrayBuffer()));
+    const was = [];
+    for (let i = 0; i < 2; i++) { was.push(await opening(old, 9350 + i)); for (const n of ['ancien.exe', 'Orion.exe']) try { execFileSync('taskkill', ['/F', '/T', '/IM', n], { stdio: 'ignore' }); } catch { /* déjà fermé */ } await wait(3000); }
+    console.log(`mesure : l'ancien Orion portable s'ouvrait en ${was.join(', ')} ms`);
+  } catch (e) { console.log('mesure de l\'ancienne version impossible :', e.message); }
   spawn(exe, [`--serveur=${id}`, '--remote-debugging-port=9333'], { detached: true, stdio: 'ignore' }).unref();
   await until('partie notée dans le journal', () => { try { return JSON.parse(fs.readFileSync(saved, 'utf8')).history?.length === 1; } catch { return false; } });
   assert.deepEqual(fs.readdirSync(app('mods')), ['a.rpf']);
@@ -50,6 +86,16 @@ class F { static void Main(string[] a) {
   assert.deepEqual(fs.readdirSync(app('mods')).sort(), ['a.rpf', 'b.rpf']);
   assert.match(fs.readFileSync(gfx, 'utf8'), /1\.000000/);
   console.log('ok : mods du joueur et graphismes revenus');
+  // En partie et réduit, Orion se met en veille ; rouvert, il revient.
+  const pages = async () => (await (await fetch('http://127.0.0.1:9333/json')).json()).filter(p => p.type === 'page').map(p => p.url);
+  let where = [];
+  for (let i = 0; i < 40 && !where.some(u => u.endsWith('veille.html')); i++) { await wait(1000); where = await pages(); }
+  console.log(where.some(u => u.endsWith('veille.html')) ? 'ok : Orion réduit est en veille' : `pas de veille : ${where}`);
+  spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
+  for (let i = 0; i < 20 && !where.some(u => u.endsWith('index.html')); i++) { await wait(1000); where = await pages(); }
+  assert.ok(where.some(u => u.endsWith('index.html')), `Orion ne se réveille pas : ${where}`);
+  await wait(1500);
+  console.log('ok : Orion réveillé');
   // Raccourci du Bureau : on parle à la vraie fenêtre d'Orion.
   const page = (await (await fetch('http://127.0.0.1:9333/json')).json()).find(p => p.type === 'page'), ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((ok, ko) => { ws.onopen = ok; ws.onerror = ko; });
@@ -61,22 +107,16 @@ class F { static void Main(string[] a) {
   await ask("window.orion.call('appShortcut', true)");
   assert.equal(await ask("window.orion.call('state').then(s => s.askShortcut)"), false);
   ws.close();
-  const target = execFileSync('powershell', ['-NoProfile', '-Command', "(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Orion.lnk').TargetPath"]).toString().trim();
-  assert.equal(fs.realpathSync.native(target).toLowerCase(), fs.realpathSync.native(exe).toLowerCase());
+  same(link('Orion.lnk', '$l.TargetPath'), exe);
   console.log('ok : raccourci du Bureau proposé, créé, et plus demandé');
-  // Mise à jour : l'exe est verrouillé tant qu'il tourne, puis remplacé et rouvert une fois fermé.
-  const running = () => execFileSync('tasklist', ['/FI', 'IMAGENAME eq Orion.exe', '/NH']).toString().includes('Orion.exe');
-  const stop = () => { try { execFileSync('taskkill', ['/F', '/T', '/IM', 'Orion.exe'], { stdio: 'ignore' }); } catch { /* déjà fermé */ } };
-  assert.ok(running());
-  // Quelques octets à la fin ne gênent pas un exe : ils permettent de reconnaître le nouveau.
-  fs.writeFileSync(exe + '.nouveau', Buffer.concat([fs.readFileSync(exe), Buffer.from('NOUVEAU')]));
-  const fresh = fs.statSync(exe + '.nouveau').size;
-  require('../src/tools').swapWhenClosed(exe, exe + '.nouveau', true);
-  await wait(4000);
-  assert.notEqual(fs.statSync(exe).size, fresh);
-  stop();
-  await until('nouvel exe en place', () => fs.statSync(exe).size === fresh && !fs.existsSync(exe + '.nouveau'));
+  // Mise à jour : l'installateur lancé par Orion remplace les fichiers sans rien demander, puis rouvre Orion.
+  await stop();
+  const licence = path.join(path.dirname(exe), 'LICENSES.chromium.html'), whole = fs.statSync(licence).size;
+  fs.writeFileSync(licence, 'vieux');
+  require('../src/tools').installWhenClosed(setup, true);
+  await until('fichiers remplacés', () => fs.existsSync(licence) && fs.statSync(licence).size === whole);
   await until('launcher rouvert', running);
-  assert.ok(!fs.existsSync(exe + '.ancien'));
-  stop();
+  assert.ok(JSON.parse(fs.readFileSync(saved, 'utf8')).servers.length === 2);
+  console.log('ok : données gardées après la mise à jour');
+  await stop();
 })().catch(e => { console.error(e); process.exit(1); });

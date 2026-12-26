@@ -7,12 +7,15 @@ const os = require('os');
 const core = require('./core');
 const tools = require('./tools');
 const packs = require('./packs');
+const explore = require('./explore');
+const favorites = require('./favorites');
 const config = require('./config.json');
 
 const POLL_MS = 15000;
 const MONITOR_MS = 60000;
+const MONITOR_GAME_MS = 5 * 60000; // en jeu, Orion se fait discret
 const SAMPLE_MS = 10 * 60000;
-const EXE = process.env.PORTABLE_EXECUTABLE_FILE || null; // l'exe portable d'origine
+const EXE = app.isPackaged ? process.execPath : null; // l'exe installé
 let win, tray, data, quitting = false;
 let session = null; // { serverId, start, last, misses, seen, retries, hunt }
 let waiting = null; // { serverId, busy } : serveur à rejoindre dès qu'il a une place
@@ -37,10 +40,11 @@ function normalize(d) {
   const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
   // Avant la 2.1.3, « FiveM d'origine » était un pack vide, qui rangeait aussi les mods du joueur.
   const isOriginal = c => c.original === true || (c.original === undefined && c.name === ORIGINAL && !c.mods?.length && !c.pack && !c.reshade && c.enb === false);
-  const configs = arr(d.configs).map(c => (isOriginal(c) ? { ...c, mods: [], reshade: false, enb: false, pack: null, preset: null, original: true } : { ...c, original: false })).map(c => ({
+  const configs = arr(d.configs).map(c => (isOriginal(c) ? { ...c, mods: [], reshade: false, enb: false, pack: null, preset: null, presetNight: null, original: true } : { ...c, original: false })).map(c => ({
     id: str(c.id) || id(), name: str(c.name, 40) || 'Sans nom',
     mods: Array.isArray(c.mods) ? c.mods.filter(m => typeof m === 'string') : [],
-    reshade: !!c.reshade, enb: c.enb !== false, pack: /^[0-9a-f]{12}$/.test(c.pack || '') ? c.pack : null, preset: str(c.preset) || null, original: c.original
+    reshade: !!c.reshade, enb: c.enb !== false, pack: /^[0-9a-f]{12}$/.test(c.pack || '') ? c.pack : null, preset: str(c.preset) || null, presetNight: str(c.presetNight) || null, original: c.original,
+    note: str(c.note, 1000), stars: oneOf(c.stars, [1, 2, 3, 4, 5], 0)
   }));
   const pseudos = arr(d.pseudos).map(p => ({ id: str(p.id) || id(), name: core.cleanName(p.name), note: str(p.note, 80) })).filter(p => p.name);
   const has = (list, v) => (list.some(x => x.id === v) ? v : null);
@@ -49,7 +53,7 @@ function normalize(d) {
     pseudoId: has(pseudos, s.pseudoId), configId: has(configs, s.configId),
     note: str(s.note, 2000), folder: str(s.folder, 40).trim(), gfx: oneOf(s.gfx, Object.keys(tools.GFX), null), universe: oneOf(s.universe, UNIVERSES, UNIVERSES[0]),
     notify: !!s.notify, reboots: tools.parseTimes(str(s.reboots, 200)).join(', '), discordText: str(s.discordText, 100), discord: str(s.discord), companion: str(s.companion, 1000),
-    favorite: !!s.favorite, seconds: Number(s.seconds) || 0, lastPlayed: Number(s.lastPlayed) || 0
+    favorite: !!s.favorite, build: /^\d{3,6}$/.test(s.build || '') ? s.build : null, order: Number.isInteger(s.order) ? s.order : null, seconds: Number(s.seconds) || 0, lastPlayed: Number(s.lastPlayed) || 0
   })).filter(s => core.parseAddress(s.address));
   const st = d.settings || {};
   const huntServer = d.hunt && has(servers, d.hunt.serverId), huntConfig = d.hunt && has(configs, d.hunt.configId);
@@ -127,16 +131,23 @@ const needRoot = () => {
   return data.root;
 };
 
-// Orion est un seul .exe, sans installateur : le raccourci du Bureau est proposé à la première ouverture.
+// L'installation ne pose aucune question : le raccourci du Bureau est proposé à la première ouverture.
 const desktopLink = () => path.join(app.getPath('desktop'), 'Orion.lnk');
 const canShortcut = () => process.platform === 'win32' && !!EXE;
 function writeDesktopLink() {
   if (!shell.writeShortcutLink(desktopLink(), { target: EXE, icon: EXE, iconIndex: 0, description: 'Orion, launcher FiveM' })) throw new Error('Windows a refusé de créer le raccourci.');
 }
-// L'exe a été déplacé : le raccourci le suit.
-function repairDesktopLink() {
-  if (!canShortcut() || !fs.existsSync(desktopLink())) return;
-  try { if (!fs.existsSync(shell.readShortcutLink(desktopLink()).target)) writeDesktopLink(); } catch { /* raccourci illisible : on n'y touche pas */ }
+// Les raccourcis créés du temps de l'exe portable ouvrent maintenant l'Orion installé.
+function repairDesktopLinks() {
+  if (!canShortcut()) return;
+  const dir = app.getPath('desktop');
+  for (const f of fs.readdirSync(dir).filter(n => /\.lnk$/i.test(n))) {
+    try {
+      const file = path.join(dir, f), link = shell.readShortcutLink(file);
+      const ours = /^orion.*\.exe$/i.test(path.basename(link.target)) && (f === 'Orion.lnk' || /^--serveur=[\w-]+$/.test(link.args || ''));
+      if (ours && link.target.toLowerCase() !== EXE.toLowerCase()) shell.writeShortcutLink(file, 'update', { target: EXE, icon: EXE, iconIndex: 0 });
+    } catch { /* raccourci illisible : on n'y touche pas */ }
+  }
 }
 
 function snapshot() {
@@ -192,11 +203,11 @@ let balloonServer = null;
 function notify(title, content, serverId = null) {
   balloonServer = serverId;
   if (process.platform === 'win32') tray?.displayBalloon({ title, content, icon: icon() });
-  else win?.webContents.send('statuses', publicStatuses());
+  else tell('statuses', publicStatuses());
 }
 
 // Les noms des joueurs restent ici : l'interface ne reçoit que les amis trouvés.
-const publicStatuses = () => Object.fromEntries([...statuses].map(([address, { names, friends, ...s }]) => [address, { ...s, listed: names?.length || 0, friends: friends || [] }]));
+const publicStatuses = () => Object.fromEntries([...statuses].map(([address, { names, friends, resources, ...s }]) => [address, { ...s, listed: names?.length || 0, friends: friends || [] }]));
 
 const statsFile = () => path.join(app.getPath('userData'), 'affluence.json');
 let stats = null, lastSample = 0;
@@ -229,6 +240,7 @@ async function monitor() {
     const results = await Promise.all(servers.map(s => core.serverStatus(s.address)));
     // Internet coupé : tout paraît éteint, on ne conclut rien.
     if (servers.length && results.every(r => !r.online) && !net.isOnline()) return;
+    let dirty = false;
     servers.forEach((s, i) => {
       const prev = statuses.get(s.address), st = results[i];
       // Le logo et la bannière restent affichés quand le serveur est éteint.
@@ -240,10 +252,16 @@ async function monitor() {
         const fresh = st.friends.filter(f => !prev.friends?.includes(f));
         if (fresh.length) notify(`${fresh.join(', ')} sur ${s.name}`, 'Clique pour ouvrir le serveur.', s.id);
       }
+      if (st.build) {
+        const live = data.servers.find(x => x.id === s.id);
+        if (live && live.build && live.build !== st.build) notify(`${s.name} a changé de version du jeu`, `Il passe de la ${live.build} à la ${st.build}. Certains mods peuvent ne plus marcher.`, s.id);
+        if (live && live.build !== st.build) { live.build = st.build; dirty = true; }
+      }
       statuses.set(s.address, st);
     });
+    if (dirty) save();
     sample();
-    win?.webContents.send('statuses', publicStatuses());
+    tell('statuses', publicStatuses());
   } finally {
     monitoring = false;
     if (again) { again = false; monitor(); }
@@ -289,21 +307,22 @@ async function tick() {
 function endSession() {
   const s = session;
   session = null;
+  gameMode(false);
   discord.clear();
   const crashed = tools.crashedSince(data.root, s.start);
   const entry = data.history.find(h => h.start === s.start);
   if (entry) entry.crashed = crashed;
   save();
   if (data.settings.minimize) win?.show();
-  win?.webContents.send('changed');
+  tell('changed');
   if (!s.seen && !crashed) return notify('FiveM ne s\'est pas ouvert', 'Ouvre FiveM une fois sans Orion. S\'il démarre, réessaie depuis Orion.', s.serverId);
   if (!crashed) return;
   const mode = s.hunt ? 'ask' : data.settings.relaunch;
   if (mode === 'auto' && s.retries < 2) {
     notify('FiveM a planté', 'Reconnexion au serveur dans 10 secondes.', s.serverId);
-    setTimeout(() => { if (!session) launch(s.serverId, { retries: s.retries + 1 }).then(() => win.webContents.send('changed'), () => {}); }, 10000);
+    setTimeout(() => { if (!session) launch(s.serverId, { retries: s.retries + 1 }).then(() => tell('changed'), () => {}); }, 10000);
   } else if (mode !== 'off') {
-    win?.webContents.send('crashed', { serverId: s.serverId, hunt: s.hunt, ...tools.listCrashes(data.root)[0] });
+    tell('crashed', { serverId: s.serverId, hunt: s.hunt, ...tools.listCrashes(data.root)[0] });
   }
 }
 
@@ -363,6 +382,7 @@ async function prepareAndOpen(serverId, { force = false, retries = 0, hunt = fal
     if (!data.hunt) throw new Error('Aucune recherche en cours.');
     setup = { ...data.configs.find(c => c.id === data.hunt.configId), mods: data.hunt.state.testing };
   }
+  if (setup) setup = { ...setup, preset: tools.presetAt(setup) };
   const result = setup ? applyFiles(root, setup) : { moved: 0, missing: [] };
   const pseudo = data.pseudos.find(p => p.id === server.pseudoId);
   if (pseudo) core.setNickname(pseudo.name);
@@ -384,11 +404,20 @@ async function prepareAndOpen(serverId, { force = false, retries = 0, hunt = fal
   data.history = data.history.slice(-500);
   save();
   if (discordId()) {
-    discord.show(discordId(), { details: (server.discordText || `Joue sur ${server.name}`).padEnd(2), state: pseudo && pseudo.name.length > 1 ? pseudo.name : undefined, start }).catch(() => {});
+    discord.show(discordId(), { details: (server.discordText || `Joue sur ${server.name}`).padEnd(2), state: pseudo && pseudo.name.length > 1 ? pseudo.name : undefined, start, buttons: joinButtons(server) }).catch(() => {});
   }
   // On laisse le temps de voir le décollage.
+  gameMode(true);
   if (data.settings.minimize) setTimeout(() => { if (session?.start === start && win?.isVisible()) win.minimize(); }, 3000);
   return { ok: true, warnings, steps: [setup && `Pack ${setup.name}`, pseudo && `Pseudo ${pseudo.name}`].filter(Boolean) };
+}
+
+// Boutons visibles par les amis sous le statut Discord. Discord n'accepte que des liens web : pas d'IP directe.
+function joinButtons(server) {
+  const a = core.parseAddress(server.address), link = server.discord || statuses.get(server.address)?.discord, out = [];
+  if (a?.type === 'cfx') out.push({ label: 'Rejoindre', url: `https://cfx.re/join/${a.target}` });
+  if (/^https:\/\//i.test(link || '')) out.push({ label: 'Discord du serveur', url: link });
+  return out;
 }
 
 /* ---------- Attendre une place ---------- */
@@ -412,8 +441,8 @@ async function checkWaiting() {
 function launchFromOutside(serverId) {
   if (launching) return;
   launch(serverId).then(r => {
-    if (r.running) { win.show(); win.webContents.send('ask-close', serverId); } else {
-      win.webContents.send('changed');
+    if (r.running) { win.show(); tell('ask-close', serverId); } else {
+      tell('changed');
       if (r.warnings.length) notify('Orion', r.warnings.join('\n'), serverId);
     }
   }, err => dialog.showErrorBox('Orion', err.message));
@@ -433,15 +462,17 @@ async function autoClean() {
   const { cleanDays, lastClean } = data.settings;
   if (!cleanDays || session || Date.now() - lastClean < cleanDays * 86400000 || !core.resolveRoot(data.root)) return;
   // Les crashs des dernières 24 h sont gardés pour pouvoir encore les expliquer.
-  await cleanAll(Date.now() - 86400000).then(() => win?.webContents.send('changed'), () => {});
+  await cleanAll(Date.now() - 86400000).then(() => tell('changed'), () => {});
 }
 
 /* ---------- Mises à jour ---------- */
 
 let downloading = null;
+const installer = () => path.join(app.getPath('userData'), 'maj', 'Orion.exe');
 function fetchUpdate(found) {
-  downloading ??= tools.downloadUpdate(found, EXE + '.nouveau')
-    .then(() => { update = { version: found.version, notes: found.notes, ready: true }; win?.webContents.send('changed'); })
+  fs.mkdirSync(path.dirname(installer()), { recursive: true });
+  downloading ??= tools.downloadUpdate(found, installer())
+    .then(() => { update = { version: found.version, notes: found.notes, ready: true }; tell('changed'); })
     .finally(() => { downloading = null; });
   return downloading;
 }
@@ -451,10 +482,11 @@ async function findUpdate() {
   if (update?.ready && update.version === found.version) return found;
   if (update?.version !== found.version && win && !win.isVisible()) notify(`Orion ${found.version} est disponible`, 'Clique pour ouvrir Orion et mettre à jour.');
   update = { version: found.version, notes: found.notes, ready: false };
-  win?.webContents.send('changed');
+  tell('changed');
   return found;
 }
 async function autoUpdate() {
+  if (session) return; // jamais de téléchargement pendant une partie
   try {
     const found = await findUpdate();
     if (found && !update.ready && EXE && data.settings.autoUpdate) await fetchUpdate(found);
@@ -464,6 +496,8 @@ async function autoUpdate() {
 /* ---------- Galerie des presets ---------- */
 
 const shotFile = (preset, side) => path.join(app.getPath('userData'), 'galerie', `${crypto.createHash('sha1').update(preset).digest('hex')}-${side}.jpg`);
+// Une paire de captures appartient à un preset, ou à un pack entier (« pack:identifiant »).
+const shotKey = key => data.configs.some(c => `pack:${c.id}` === key) || packs.listPacks(needRoot()).some(p => p.presets.includes(key)) || core.reshadeState(needRoot()).presets.includes(key);
 const readShot = file => (fs.existsSync(file) ? `data:image/jpeg;base64,${fs.readFileSync(file).toString('base64')}` : null);
 
 async function buildReport() {
@@ -514,7 +548,7 @@ const api = {
     if (key === 'startup' && EXE) app.setLoginItemSettings({ openAtLogin: data.settings.startup, path: EXE, args: ['--discret'] });
     save();
   },
-  status: async address => { const { names, ...s } = await core.serverStatus(address); return s; },
+  status: async address => { const { names, resources, ...s } = await core.serverStatus(address); return s; },
   launch: (serverId, o = {}) => launch(serverId, { force: !!o.force, hunt: !!o.hunt }),
   wait(serverId) {
     if (serverId && !data.servers.some(s => s.id === serverId)) throw new Error('Ce serveur n\'existe plus.');
@@ -527,6 +561,66 @@ const api = {
     if (!s) throw new Error('Ce serveur n\'existe plus.');
     const st = await core.serverStatus(s.address);
     return (st.names || []).sort((a, b) => a.localeCompare(b));
+  },
+  explore: async f => {
+    const r = explore.filter(await explore.load(), f || {}), have = new Set(data.servers.map(s => core.parseAddress(s.address)?.target));
+    return { ...r, list: r.list.map(s => ({ ...s, added: have.has(core.parseAddress(s.address)?.target) })) };
+  },
+  favorites() {
+    const have = new Set(data.servers.map(s => core.parseAddress(s.address)?.target));
+    return favorites.findFavorites(needRoot()).filter(f => !have.has(core.parseAddress(f.address).target)).slice(0, 200);
+  },
+  // Les noms manquants sont demandés aux serveurs eux-mêmes.
+  async addServers(list) {
+    const fresh = (Array.isArray(list) ? list : []).slice(0, 200).filter(s => core.parseAddress(s?.address));
+    const names = await Promise.all(fresh.map(s => s.name || core.serverStatus(s.address).then(r => r.name)));
+    fresh.forEach((s, i) => data.servers.push({ id: id(), address: s.address, name: String(names[i] || s.address).slice(0, 60) }));
+    data = normalize(data);
+    save();
+    monitor();
+    return data.servers.at(-1)?.id;
+  },
+  orderServers(ids) {
+    data.servers.forEach(s => { const i = Array.isArray(ids) ? ids.indexOf(s.id) : -1; s.order = i < 0 ? null : i; });
+    save();
+  },
+  async resources(serverId) {
+    const s = data.servers.find(x => x.id === serverId);
+    if (!s) throw new Error('Ce serveur n\'existe plus.');
+    return ((await core.serverStatus(s.address)).resources || []).sort((a, b) => a.localeCompare(b));
+  },
+  gpuAdvice: renderer => tools.gpuAdvice(renderer),
+  packShots(configId) { return { avant: readShot(shotFile(`pack:${configId}`, 'avant')), apres: readShot(shotFile(`pack:${configId}`, 'apres')) }; },
+  enb(configId) { const c = data.configs.find(x => x.id === configId); return c && core.resolveRoot(data.root) ? packs.enbSettings(data.root, c.pack) : []; },
+  async setEnb(configId, key, value) {
+    await mustBeClosed();
+    const c = data.configs.find(x => x.id === configId);
+    if (!c) throw new Error('Ce pack n\'existe plus.');
+    packs.setEnb(needRoot(), c.pack, key, value);
+  },
+  async combinePacks(configId, otherId) {
+    const [a, b] = [configId, otherId].map(i => data.configs.find(c => c.id === i));
+    if (!a?.pack || !b?.pack || a.pack === b.pack) throw new Error('Choisis deux packs importés différents.');
+    const p = await packs.combine(needRoot(), a.pack, b.pack, `${a.name} + ${b.name}`.slice(0, 40));
+    const config = { id: id(), name: p.label, mods: [...new Set([...a.mods, ...b.mods])], pack: p.id, enb: a.enb || b.enb, reshade: (a.reshade || b.reshade) && !!p.reshade, preset: b.preset || a.preset };
+    data.configs.push(config);
+    data = normalize(data);
+    save();
+    return config.id;
+  },
+  // Nouvelle version d'un pack : nom, note, serveurs et réglages retouchés restent.
+  async updatePack(configId, sources) {
+    const root = needRoot(), old = data.configs.find(c => c.id === configId)?.pack;
+    if (!old) throw new Error('Ce pack n\'a pas de fichiers à remplacer.');
+    await mustBeClosed();
+    const p = await packs.importPack(root, sources.filter(f => typeof f === 'string' && path.isAbsolute(f)));
+    if (packs.activePack(root) === old) packs.release(root);
+    const kept = packs.keepSettings(root, old, p.id);
+    for (const c of data.configs) if (c.pack === old) { c.pack = p.id; if (!p.reshade) c.reshade = false; if (c.preset && !p.presets.includes(c.preset)) c.preset = p.presets[0] || null; }
+    save();
+    const dir = packs.packDir(root, old);
+    if (fs.existsSync(dir)) await shell.trashItem(dir).catch(() => {});
+    return { kept, refused: p.refused };
   },
   samples: serverId => loadStats()[serverId] || [],
   shortcut(serverId) {
@@ -542,7 +636,7 @@ const api = {
   // Réponse à la question du premier démarrage, ou bouton des réglages.
   appShortcut(yes) {
     if (yes) {
-      if (!canShortcut()) throw new Error('Le raccourci marche seulement avec Orion.exe, sous Windows.');
+      if (!canShortcut()) throw new Error('Le raccourci marche seulement avec Orion installé, sous Windows.');
       writeDesktopLink();
     }
     data.settings.shortcutAsked = true;
@@ -624,10 +718,10 @@ const api = {
   },
   gallery: () => Object.fromEntries(core.reshadeState(needRoot()).presets.map(p => [p, { avant: readShot(shotFile(p, 'avant')), apres: readShot(shotFile(p, 'apres')) }])),
   async pickShots(preset) {
-    if (!core.reshadeState(needRoot()).presets.includes(preset)) throw new Error('Ce preset n\'existe plus.');
+    if (!shotKey(preset)) throw new Error('Ce preset n\'existe plus.');
     const r = await dialog.showOpenDialog(win, { title: 'Choisis les deux captures, avant et après', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'bmp'] }] });
     if (r.canceled) return false;
-    if (r.filePaths.length !== 2) throw new Error('Choisis exactement deux images : une sans ReShade, une avec.');
+    if (r.filePaths.length !== 2) throw new Error('Choisis exactement deux images : une avant, une après.');
     // ReShade nomme ses captures « Before » et « After ».
     const files = [...r.filePaths].sort((a, b) => /after|apr[eè]s/i.test(path.basename(a)) - /after|apr[eè]s/i.test(path.basename(b)));
     fs.mkdirSync(path.dirname(shotFile(preset, 'avant')), { recursive: true });
@@ -650,11 +744,11 @@ const api = {
   },
   async installUpdate() {
     if (session) throw new Error('Termine ta partie avant de mettre à jour.');
-    if (!EXE) throw new Error('La mise à jour marche seulement avec l\'exe portable.');
+    if (!EXE) throw new Error('La mise à jour marche seulement avec Orion installé.');
     const found = await findUpdate();
     if (!found && !update?.ready) throw new Error('Tu as déjà la dernière version.');
     if (!update.ready) await fetchUpdate(found);
-    tools.swapWhenClosed(EXE, EXE + '.nouveau', true);
+    tools.installWhenClosed(installer(), true);
     update.installed = true;
     quitting = true;
     app.quit();
@@ -665,7 +759,7 @@ const api = {
     await mustBeClosed();
     const config = data.configs.find(c => c.id === configId);
     if (!config) throw new Error('Ce pack n\'existe plus.');
-    return applyFiles(needRoot(), config);
+    return applyFiles(needRoot(), { ...config, preset: tools.presetAt(config) });
   },
   async pickRoot() {
     const r = await dialog.showOpenDialog(win, { title: 'Dossier qui contient FiveM.exe', properties: ['openDirectory'] });
@@ -773,6 +867,45 @@ ipcMain.handle('call', async (e, method, ...args) => {
 
 /* ---------- Fenêtre et zone de notification ---------- */
 
+// En jeu ou cachée, la page d'Orion est déchargée : plus de 3D, presque plus de mémoire. Elle revient à l'ouverture.
+let asleep = false, ready = Promise.resolve(), hiddenAt = 0;
+function tell(channel, ...args) {
+  if (!win || win.isDestroyed()) return;
+  if (asleep) { if (['statuses', 'changed'].includes(channel)) return; wake(); }
+  ready.then(() => win.webContents.send(channel, ...args), () => {});
+}
+async function sleep() {
+  if (asleep || !win || (win.isVisible() && !win.isMinimized())) return;
+  // Un texte en cours de saisie est enregistré avant.
+  await win.webContents.executeJavaScript('document.activeElement?.blur()').catch(() => {});
+  await new Promise(r => setTimeout(r, 300));
+  if (asleep || (win.isVisible() && !win.isMinimized())) return;
+  asleep = true;
+  await win.loadFile(path.join(__dirname, 'ui', 'veille.html')).catch(() => {});
+}
+function wake() {
+  hiddenAt = 0;
+  if (!asleep) return;
+  asleep = false;
+  ready = win.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  ready.catch(() => {});
+}
+function drowse() {
+  if (!win || asleep) return;
+  const away = !win.isVisible() || win.isMinimized();
+  if (!away) { hiddenAt = 0; return; }
+  hiddenAt ||= Date.now();
+  if (Date.now() - hiddenAt > (session ? 5000 : 60000)) sleep();
+}
+// Le jeu passe avant Orion : priorité basse et vérifications espacées.
+let monitorTimer = null;
+function gameMode(on) {
+  try { os.setPriority(on ? os.constants.priority.PRIORITY_BELOW_NORMAL : os.constants.priority.PRIORITY_NORMAL); } catch { /* droits insuffisants */ }
+  if (on) explore.forget();
+  clearInterval(monitorTimer);
+  monitorTimer = setInterval(monitor, on ? MONITOR_GAME_MS : MONITOR_MS);
+}
+
 const icon = () => nativeImage.createFromPath(path.join(__dirname, 'ui', 'icon.png'));
 
 function buildTray() {
@@ -815,14 +948,16 @@ app.whenReady().then(() => {
       notify('Orion reste ouvert', 'Il surveille tes serveurs depuis l\'icône près de l\'horloge.');
     }
   });
-  win.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  ready = win.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  for (const e of ['show', 'restore', 'focus']) win.on(e, wake);
+  setInterval(drowse, 5000);
   tray = new Tray(icon().resize({ width: 16, height: 16 }));
   tray.setToolTip('Orion');
   tray.on('click', () => win.show());
   buildTray();
-  tray.on('balloon-click', () => { win.show(); if (balloonServer) win.webContents.send('open-server', balloonServer); });
+  tray.on('balloon-click', () => { win.show(); if (balloonServer) tell('open-server', balloonServer); });
   setInterval(tick, POLL_MS);
-  setInterval(monitor, MONITOR_MS);
+  gameMode(false);
   monitor();
   setInterval(reminders, 30000);
   setInterval(checkWaiting, 15000);
@@ -830,8 +965,9 @@ app.whenReady().then(() => {
   setInterval(autoClean, 3600000);
   // Réécrit à chaque démarrage : l'exe a pu être déplacé ou renommé.
   if (EXE && data.settings.startup) app.setLoginItemSettings({ openAtLogin: true, path: EXE, args: ['--discret'] });
-  repairDesktopLink();
-  autoUpdate();
+  try { repairDesktopLinks(); } catch { /* Bureau inaccessible */ }
+  // Le reste attend que la fenêtre soit affichée : l'installateur déjà passé est effacé, puis on cherche la suite.
+  setTimeout(() => fs.promises.rm(path.dirname(installer()), { recursive: true, force: true }).catch(() => {}).then(autoUpdate), process.argv.includes('--discret') ? 60000 : 8000);
   setInterval(autoUpdate, 6 * 3600000);
 });
 app.on('second-instance', (_e, argv) => {
@@ -844,6 +980,6 @@ app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', () => {
   discord.clear();
   // Une mise à jour déjà téléchargée s'installe en quittant.
-  if (update?.ready && !update.installed) tools.swapWhenClosed(EXE, EXE + '.nouveau', false);
+  if (update?.ready && !update.installed) tools.installWhenClosed(installer(), false);
 });
 app.on('window-all-closed', () => app.quit());

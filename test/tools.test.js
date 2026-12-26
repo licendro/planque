@@ -100,17 +100,23 @@ test('discord : poignée de main puis activité', async () => {
   assert.equal(await new t.Discord(() => sock + 'non').show('1', {}), false);
 });
 
-test('mise à jour : un exe en cours d\'exécution est remplacé après sa fermeture', { skip: process.platform !== 'win32' }, async () => {
-  const d = tmp(), exe = path.join(d, 'Orion é (1).exe'), ping = path.join(process.env.SystemRoot, 'System32', 'ping.exe');
-  fs.copyFileSync(ping, exe);
-  fs.writeFileSync(exe + '.nouveau', Buffer.concat([fs.readFileSync(ping), Buffer.from('NOUVEAU')]));
-  const size = fs.statSync(exe + '.nouveau').size, wait = ms => new Promise(r => setTimeout(r, ms));
-  require('child_process').spawn(exe, ['-n', '6', '127.0.0.1'], { stdio: 'ignore' });
-  t.swapWhenClosed(exe, exe + '.nouveau', false);
-  await wait(2000); assert.notEqual(fs.statSync(exe).size, size, 'encore verrouillé');
-  for (let i = 0; i < 40 && fs.existsSync(exe + '.nouveau'); i++) await wait(500);
-  const log = path.join(os.tmpdir(), 'orion-maj.log');
-  assert.equal(fs.statSync(exe).size, size, fs.existsSync(log) ? fs.readFileSync(log, 'utf16le') : 'assistant jamais démarré');
+test('conseil selon la carte graphique', () => {
+  const p = r => t.gpuAdvice(r)?.profile;
+  assert.deepEqual(t.gpuAdvice('ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786) Direct3D11 vs_5_0 ps_5_0, D3D11)'), { name: 'NVIDIA GeForce RTX 4070', profile: 'beau' });
+  assert.equal(p('ANGLE (NVIDIA, NVIDIA GeForce RTX 3050 Direct3D11 vs_5_0, D3D11)'), 'equilibre');
+  assert.equal(p('ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11, D3D11)'), 'equilibre');
+  assert.equal(p('ANGLE (NVIDIA, NVIDIA GeForce GTX 1050 Ti Direct3D11, D3D11)'), 'fps');
+  assert.equal(p('ANGLE (AMD, AMD Radeon RX 6800 XT Direct3D11, D3D11)'), 'beau');
+  assert.equal(p('ANGLE (AMD, AMD Radeon RX 580 Direct3D11, D3D11)'), 'fps');
+  assert.equal(p('ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E92) Direct3D11, D3D11)'), 'fps');
+  assert.equal(t.gpuAdvice('ANGLE (Google, Vulkan (SwiftShader Device), SwiftShader driver)'), null);
+  assert.equal(t.gpuAdvice('Carte inconnue'), null); assert.equal(t.gpuAdvice(), null);
+});
+
+test('preset ReShade de nuit entre 20 h et 7 h', () => {
+  const c = { preset: 'jour', presetNight: 'nuit' };
+  assert.deepEqual([6, 7, 19, 20].map(h => t.presetAt(c, h)), ['nuit', 'jour', 'jour', 'nuit']);
+  assert.equal(t.presetAt({ preset: 'jour' }, 23), 'jour');
 });
 
 test('mise à jour : un dossier protégé donne un message clair', async () => {

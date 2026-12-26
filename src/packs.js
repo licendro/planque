@@ -101,6 +101,99 @@ const extract = (file, dir) => new Promise((ok, ko) => {
   execFile(tar, ['-xf', file, '-C', dir], { windowsHide: true, maxBuffer: 1e7 }, err => (err ? ko(new Error(`Orion n'arrive pas à ouvrir ${path.basename(file)}. Décompresse-le toi-même, puis importe le dossier.`)) : ok()));
 });
 
+// Les archives rangées dans le pack sont ouvertes à leur place, sur deux niveaux au plus.
+async function openInner(list, temp) {
+  let n = 0;
+  for (let depth = 0; depth < 2; depth++) {
+    for (const e of list.filter(x => ARCHIVE.test(x.rel) && !x.kept && !JUNK.test(x.rel))) {
+      if (++n > 30) return;
+      const out = path.join(temp, `dedans-${n}`), rel = e.rel.replace(ARCHIVE, '');
+      try { await extract(e.src, out); } catch { e.kept = true; continue; } // signalée au joueur
+      list.splice(list.indexOf(e), 1, ...walk(fs.readdirSync(out).map(x => path.join(out, x))).map(x => ({ ...x, rel: `${rel}/${x.rel}` })));
+    }
+    if (list.length > 20000) throw new Error('Ce pack contient trop de fichiers.');
+  }
+}
+
+// Empreinte des réglages à l'import : on saura plus tard lesquels le joueur a retouchés.
+const hash = file => crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex');
+const hashInis = (root, id, list) => Object.fromEntries(list.filter(t => /^plugins\/.*\.ini$/i.test(t)).map(t => [t, hash(path.join(filesDir(root, id), t))]));
+
+// Où se trouve un fichier du pack : chez lui, ou dans FiveM si le pack est en place.
+function fileOf(root, id, to) {
+  const mine = path.join(filesDir(root, id), to), placed = path.join(app(root), to);
+  if (fs.existsSync(mine)) return mine;
+  return readJson(stateFile(root))?.id === id && fs.existsSync(placed) ? placed : null;
+}
+
+// Un nouveau pack fait de deux autres. En cas de doublon, le second l'emporte.
+async function combine(root, first, second, label) {
+  const id = crypto.randomBytes(6).toString('hex'), dir = path.join(home(root), id), files = new Map();
+  for (const p of [first, second]) {
+    const meta = getPack(root, p);
+    if (!meta) throw new Error('Les fichiers de ce pack ont disparu du disque. Importe-le à nouveau.');
+    for (const f of meta.files) { const src = fileOf(root, p, f.to); if (src) files.set(f.to.toLowerCase(), { to: f.to, src }); }
+  }
+  try {
+    for (const f of files.values()) {
+      const to = path.join(filesDir(root, id), f.to);
+      await fs.promises.mkdir(path.dirname(to), { recursive: true });
+      await fs.promises.copyFile(f.src, to);
+    }
+    const list = [...files.values()].map(f => f.to), meta = describe(root, id, list);
+    writeJson(path.join(dir, 'pack.json'), { ...meta, label, inis: hashInis(root, id, list) });
+    return { ...meta, id, label };
+  } catch (e) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (e.code === 'ENOSPC') throw new Error('Il n\'y a plus assez de place sur le disque de FiveM pour ce pack.');
+    throw e;
+  }
+}
+
+// Reporte dans la nouvelle version les réglages que le joueur avait retouchés dans l'ancienne. Aucun des deux ne doit être en place.
+function keepSettings(root, from, to) {
+  const old = getPack(root, from), next = getPack(root, to), kept = [];
+  for (const [t, was] of Object.entries(old?.inis || {})) {
+    const file = path.join(filesDir(root, from), t);
+    if (!next.files.some(f => f.to === t) || !fs.existsSync(file) || hash(file) === was) continue;
+    fs.copyFileSync(file, path.join(filesDir(root, to), t));
+    kept.push(path.basename(t));
+  }
+  return kept;
+}
+
+/* ---------- Réglages ENB simples ---------- */
+
+const ENB_KEYS = {
+  UseEffect: 'ENB allumé', EnableBloom: 'Halo des lumières', EnableLens: 'Reflets d\'objectif', EnableDepthOfField: 'Flou d\'arrière-plan', EnableAdaptation: 'Adaptation à la lumière',
+  EnableAmbientOcclusion: 'Ombres de contact', EnableSunRays: 'Rayons du soleil', EnableReflection: 'Reflets', EnableSkylighting: 'Lumière du ciel', EnableComplexTAA: 'Lissage des contours',
+  Brightness: 'Luminosité', GammaCurve: 'Contraste'
+};
+// Le fichier du pack, ou celui du joueur (mis de côté si un pack occupe la place).
+function enbFile(root, id) {
+  const t = 'plugins/enbseries.ini';
+  if (id) return fileOf(root, id, t);
+  const aside = path.join(home(root), 'original', t), placed = path.join(app(root), t);
+  if (fs.existsSync(aside)) return aside;
+  return fs.existsSync(placed) && !readJson(stateFile(root))?.files.some(f => f.to.toLowerCase() === t) ? placed : null;
+}
+function enbSettings(root, id) {
+  const file = enbFile(root, id);
+  if (!file) return [];
+  const text = fs.readFileSync(file, 'latin1');
+  return Object.entries(ENB_KEYS).flatMap(([key, label]) => {
+    const v = text.match(new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*([^\\s;]+)`, 'mi'))?.[1];
+    if (/^(true|false)$/i.test(v || '')) return [{ key, label, value: /^true$/i.test(v) }];
+    return v !== undefined && Number.isFinite(Number(v)) ? [{ key, label, value: Number(v) }] : [];
+  });
+}
+function setEnb(root, id, key, value) {
+  const file = enbFile(root, id), now = enbSettings(root, id).find(s => s.key === key);
+  if (!file || !now || typeof value !== typeof now.value || (typeof value === 'number' && !(value >= 0 && value <= 5))) throw new Error('Ce réglage ENB n\'existe pas dans ce pack.');
+  const text = fs.readFileSync(file, 'latin1');
+  core.safeWrite(file, text.replace(new RegExp(`^([ \\t]*${key}[ \\t]*=[ \\t]*)[^\\s;]+`, 'mi'), (_m, a) => a + value), 'latin1');
+}
+
 async function importPack(root, sources) {
   const id = crypto.randomBytes(6).toString('hex'), dir = path.join(home(root), id), temp = path.join(home(root), `import-${id}`);
   const label = path.basename(sources[0]).replace(ARCHIVE, '');
@@ -113,6 +206,7 @@ async function importPack(root, sources) {
       await extract(s, out);
       list.push(...walk(fs.readdirSync(out).map(n => path.join(out, n))));
     }
+    await openInner(list, temp);
     const { files, refused } = sort(list);
     if (!files.length) {
       throw new Error(refused.some(r => r.reason === 'solo')
@@ -130,7 +224,7 @@ async function importPack(root, sources) {
     }
     fixReshadeIni(path.join(filesDir(root, id), 'plugins', 'ReShade.ini'));
     const meta = describe(root, id, files.map(f => f.to));
-    writeJson(path.join(dir, 'pack.json'), { ...meta, label });
+    writeJson(path.join(dir, 'pack.json'), { ...meta, label, inis: hashInis(root, id, files.map(f => f.to)) });
     return { ...meta, id, label, refused };
   } catch (e) {
     if (made) fs.rmSync(dir, { recursive: true, force: true });
@@ -278,4 +372,4 @@ function applyConfig(root, config, first = null) {
 const packDir = (root, id) => (PACK_ID.test(id) ? path.join(home(root), id) : null);
 const activePack = root => readJson(stateFile(root))?.id || null;
 
-module.exports = { ARCHIVE, sort, importPack, listPacks, getPack, release, applyConfig, packDir, activePack };
+module.exports = { ARCHIVE, sort, importPack, combine, keepSettings, enbSettings, setEnb, listPacks, getPack, release, applyConfig, packDir, activePack };

@@ -143,7 +143,7 @@ function start(canvas, labels) {
   tag.className = 'tag'; tag.hidden = true; labels.append(tag);
 
   const quat = new THREE.Quaternion(), target = new THREE.Quaternion(), tmp = new THREE.Vector3(), tmpQ = new THREE.Quaternion();
-  let mode = 'play', spin = 0, sway = 0, dist = 9, wantDist = 6.1, zoom = 1, dip = 0, shotAt = 6000, moving = 0, launchUntil = 0, center = null, wantCenter = null, dragging = null, onSelect = () => {};
+  let mode = 'play', spin = 0, sway = 0, dist = 9, wantDist = 6.1, zoom = 1, dip = 0, shotAt = 6000, moving = 0, launchUntil = 0, center = null, wantCenter = null, dragging = null, onSelect = () => {}, free = null, place = null, awakeUntil = 0;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // Amène un point de la planète face à la caméra en gardant le nord vers le haut.
@@ -175,7 +175,7 @@ function start(canvas, labels) {
       return { ...s, group, beam, dot, dir, top: dir.clone().multiplyScalar(1 + h), on };
     });
     const now = list.find(s => s.id === selected);
-    if (now && picked !== `${now.id}${now.universe}`) { if (picked) dip = 1; picked = `${now.id}${now.universe}`; focus(now.universe); }
+    if (now && mode === 'play' && picked !== `${now.id}${now.universe}`) { if (picked) dip = 1; picked = `${now.id}${now.universe}`; focus(now.universe); }
   }
 
   /* Souris */
@@ -191,14 +191,14 @@ function start(canvas, labels) {
       const dx = e.clientX - dragging.x, dy = e.clientY - dragging.y;
       dragging.moved += Math.abs(dx) + Math.abs(dy); dragging.x = e.clientX; dragging.y = e.clientY;
       if (dragging.moved > 4) target.premultiply(tmpQ.setFromEuler(new THREE.Euler(dy * 0.005, dx * 0.005, 0)));
-    } else { hovered = mode === 'play' ? nearest(e) : null; canvas.style.cursor = hovered ? 'pointer' : 'grab'; }
+    } else { hovered = nearest(e); canvas.style.cursor = hovered ? 'pointer' : 'grab'; }
   });
   canvas.addEventListener('pointerup', e => {
-    const b = dragging && dragging.moved <= 4 && mode === 'play' && nearest(e);
+    const b = dragging && dragging.moved <= 4 && nearest(e);
     dragging = null;
     if (b) onSelect(b.id);
   });
-  canvas.addEventListener('wheel', e => { if (mode === 'play') zoom = Math.max(0.52, Math.min(1.12, zoom * (1 + Math.sign(e.deltaY) * 0.07))); }, { passive: true });
+  canvas.addEventListener('wheel', e => { zoom = Math.max(0.52, Math.min(1.12, zoom * (1 + Math.sign(e.deltaY) * 0.07))); }, { passive: true });
   canvas.addEventListener('dblclick', () => { zoom = 1; });
   canvas.addEventListener('pointerleave', () => { hovered = null; });
 
@@ -207,10 +207,12 @@ function start(canvas, labels) {
     renderer.setPixelRatio(Math.min(devicePixelRatio, high === false ? 0.85 : innerWidth > 2200 ? 1 : 1.75));
     renderer.setSize(innerWidth, innerHeight, false);
     camera.aspect = innerWidth / innerHeight;
-    wantCenter = mode === 'play' ? { x: (268 + innerWidth - 436) / 2, y: innerHeight / 2 + 52 } : { x: innerWidth - 40, y: innerHeight / 2 + 60 };
-    const room = Math.min((innerWidth - 704) / 2 * 1.2, innerHeight / 2 - 90);
+    // L'interface dit quelle bande reste libre : la planète s'y installe, entière, sur toutes les pages.
+    const { x0, x1 } = free || { x0: 0, x1: innerWidth }, wide = Math.max(0, x1 - x0);
+    wantCenter = { x: wide < 260 ? innerWidth - 60 : (x0 + x1) / 2, y: innerHeight / 2 + 34 };
+    const room = Math.min(Math.max(wide, 330) / 2 * 1.12, innerHeight / 2 - 70);
     // Distance pour que la planète (rayon 1,2 avec les tours) tienne dans la place libre.
-    wantDist = mode === 'play' ? 1.22 * innerHeight / 2 / Math.max(120, room) / Math.tan(Math.PI / 12) : 5.4;
+    wantDist = 1.22 * innerHeight / 2 / Math.max(120, room) / Math.tan(Math.PI / 12);
     center ||= { ...wantCenter };
   }
   addEventListener('resize', layout);
@@ -228,16 +230,16 @@ function start(canvas, labels) {
     quat.slerp(target, ease);
     globe.quaternion.copy(tmpQ.setFromAxisAngle(tmp.set(0, 1, 0), spin)).multiply(quat);
     dip *= Math.exp(-dt * 1.6);
-    dist += ((launching ? 2.35 : wantDist * (mode === 'play' ? zoom : 1) * (1 + dip * 0.22)) - dist) * (launching ? 1 - Math.exp(-dt * 1.7) : ease * 0.8);
+    dist += ((launching ? 2.35 : wantDist * zoom * (1 + dip * 0.22)) - dist) * (launching ? 1 - Math.exp(-dt * 1.7) : ease * 0.8);
     center.x += (wantCenter.x - center.x) * ease; center.y += (wantCenter.y - center.y) * ease;
     camera.position.set(0, launching ? 0.35 : 0, dist);
     // En zoomant, la ville choisie reste en place au lieu de sortir par le haut.
     const high0 = d => innerHeight / 2 / Math.tan(Math.PI / 12) * FACE.y * 1.08 / (d - FACE.z * 1.08);
-    const down = mode === 'play' && !launching ? Math.max(0, high0(dist) - high0(wantDist)) : 0;
+    const down = !launching ? Math.max(0, high0(dist) - high0(wantDist)) : 0;
     camera.setViewOffset(innerWidth, innerHeight, innerWidth / 2 - center.x, innerHeight / 2 - center.y - down, innerWidth, innerHeight);
     // Orion reste dans la place libre, en haut à droite de la planète.
     const k = 2 * Math.tan(Math.PI / 12) * (dist + 42) / innerHeight;
-    stars.orion.position.x = (mode === 'play' ? 190 : -330) * k; stars.orion.position.y = (innerHeight / 2 - 150) * k;
+    stars.orion.position.x = Math.min(190, (free ? free.x1 - free.x0 : 400) / 2 - 90) * k; stars.orion.position.y = (innerHeight / 2 - 150) * k;
     if (!reduced) {
       w.animate(now / 1000, dt);
       // Une étoile filante de temps en temps
@@ -262,7 +264,7 @@ function start(canvas, labels) {
     renderer.render(scene, camera);
 
     for (const n of names) {
-      const p = screen(tmp.copy(n.dir).multiplyScalar(1.03).clone()), show = mode === 'play' && !launching && p.facing > 0.38;
+      const p = screen(tmp.copy(n.dir).multiplyScalar(1.03).clone()), show = !launching && p.facing > 0.38;
       n.el.style.opacity = show ? Math.min(1, (p.facing - 0.38) * 5) : 0;
       n.el.style.visibility = show ? 'visible' : 'hidden';
       n.el.style.transform = `translate(-50%,-50%) translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px)`;
@@ -273,10 +275,11 @@ function start(canvas, labels) {
   }
   // Rien ne tourne quand le jeu est lancé ou la fenêtre cachée : zéro image par seconde perdue en jeu.
   function power() {
-    const go = enabled && !document.hidden && (!playing || performance.now() < launchUntil);
+    const t = performance.now(), go = enabled && !document.hidden && (!playing || t < launchUntil || t < awakeUntil);
     if (go && !frameId) { last = performance.now() - 40; frameId = requestAnimationFrame(draw); }
     if (!go && frameId) { cancelAnimationFrame(frameId); frameId = 0; }
     canvas.hidden = !enabled; labels.hidden = !enabled;
+    canvas.classList.toggle('ready', enabled);
   }
   document.addEventListener('visibilitychange', power);
   setInterval(power, 1000);
@@ -284,13 +287,17 @@ function start(canvas, labels) {
   setSky(1); setQuality(true); layout(); dist = wantDist * 1.5; power();
 
   return {
-    update({ servers, selected, page, on, busy, sky: wanted = 'heure', quality = 'belle' }) {
+    update({ servers, selected, page, on, busy, space, view, sky: wanted = 'heure', quality = 'belle' }) {
       skyMode = wanted; setQuality(quality !== 'legere' && !tired);
+      // Changer de page ramène toujours la planète, tournée vers la ville de la page.
+      const turned = `${page}${view || ''}`;
+      if (turned !== place) { place = turned; mode = page; zoom = 1; picked = page === 'play' ? picked : null; if (page !== 'play') focus(view); awakeUntil = performance.now() + 2200; }
       setServers(servers, selected);
-      if (on !== enabled || busy !== playing) { enabled = on; playing = busy; power(); }
-      if (page !== mode) { mode = page; layout(); }
+      if (!free || space.x0 !== free.x0 || space.x1 !== free.x1) { free = space; layout(); awakeUntil = performance.now() + 2200; }
+      enabled = on; playing = busy; power();
     },
     onSelect(fn) { onSelect = fn; },
+    gpu() { const gl = renderer.getContext(), x = gl.getExtension('WEBGL_debug_renderer_info'); return x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''; },
     launch() { if (!reduced) launchUntil = performance.now() + 2600; power(); }
   };
 }

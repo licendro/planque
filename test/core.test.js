@@ -107,9 +107,11 @@ test('statut direct et cfx', async () => {
   await new Promise(r => srv.listen(0, r));
   const st = await c.serverStatus(`localhost:${srv.address().port}`);
   srv.close();
-  assert.deepEqual({ ...st, ping: 0 }, { online: true, name: 'Los Santos', players: 12, max: 64, pure: 1, ping: 0, icon: null, banner: null, discord: null, names: ['Tony'] });
+  assert.deepEqual({ ...st, ping: 0 }, { online: true, name: 'Los Santos', players: 12, max: 64, pure: 1, ping: 0, icon: null, banner: null, discord: null, names: ['Tony'], build: null, lang: '', resources: [] });
   const cfx = await c.serverStatus('abc123', async () => ({ ok: true, json: async () => ({ Data: { hostname: 'X', clients: 3, sv_maxclients: 9, vars: {} } }) }));
   assert.equal(cfx.players, 3);
+  const full = await c.serverStatus('abc123', async () => ({ ok: true, json: async () => ({ Data: { clients: 1, sv_maxclients: 9, resources: ['es_extended', 4], vars: { sv_enforceGameBuild: '3258', locale: 'fr-FR' } } }) }));
+  assert.deepEqual([full.build, full.lang, full.resources], ['3258', 'fr-FR', ['es_extended']]);
   // Liste en panne : on passe par l'en-tête de cfx.re
   const viaJoin = await c.serverStatus('abc123', async u => {
     if (u.includes('cfx-services')) return { ok: false, status: 404 };

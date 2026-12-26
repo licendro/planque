@@ -1,7 +1,7 @@
 {
   "name": "orion",
   "productName": "Orion",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Launcher FiveM : serveurs, pseudos, mods et ReShade autour d'une planète GTA",
   "author": "Orion",
   "main": "src/main.js",
@@ -24,12 +24,21 @@
     ],
     "win": {
       "target": [
-        "portable"
+        "nsis"
       ],
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "executableName": "orion-launcher"
     },
-    "portable": {
-      "artifactName": "Orion.${ext}"
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Orion.${ext}",
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Orion",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "differentialPackage": false
     }
   },
   "devDependencies": {

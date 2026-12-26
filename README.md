@@ -23,6 +23,6 @@ Les packs importés sont dans `FiveM\Orion-packs`. Quand un pack est en place, l
 2. Augmenter `version` dans `package.json`.
 3. Pousser sur `main`.
 
-GitHub teste sur Windows, compile l'exe et publie la version. Chaque launcher la voit au démarrage puis toutes les 6 heures, contrôle l'empreinte de l'exe et s'installe en quittant. Le dépôt doit être public pour que les launchers puissent la télécharger.
+GitHub teste sur Windows, compile l'exe et publie la version. Chaque launcher la voit au démarrage puis toutes les 6 heures, contrôle l'empreinte de l'installateur et s'installe en quittant. `Orion.exe` est un installateur silencieux : il pose Orion dans le compte Windows, sans droits administrateur, puis l'ouvre. Le dépôt doit être public pour que les launchers puissent la télécharger.
 
 Qui contrôle ce compte GitHub contrôle le launcher de tout le monde : active la double authentification.

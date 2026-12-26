@@ -1,1 +1,4 @@
-Les mises à jour s'affichent maintenant en grand, et Orion propose de créer son raccourci sur le Bureau à la première ouverture.
+Orion s'installe maintenant sur le PC : il n'a plus à se décompresser à chaque ouverture. En jeu, il se met en veille.
+La planète reste visible sur toutes les pages, et tous les menus ont été refaits.
+Serveurs : explorer la liste publique avec filtres, importer ses favoris FiveM, comparer, ranger à la souris, voir les ressources, alerte si la version du jeu change, rejoindre un ami, bouton Rejoindre dans Discord.
+Packs : photos avant et après, étoiles et note, combiner deux packs, installer une nouvelle version sans perdre ses réglages, réglages ENB, preset de nuit, archives imbriquées ouvertes toutes seules, profil conseillé selon la carte graphique.

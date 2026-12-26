@@ -44,7 +44,13 @@ function ownedByPack(root) {
 /* ---------- DLL graphiques ---------- */
 
 // Lit nom de produit + version dans les ressources de la DLL, comme FiveM le fait.
+const known = new Map();
 function inspectDll(file) {
+  const s = fs.statSync(file), key = `${file}|${s.size}|${s.mtimeMs}`;
+  if (!known.has(key)) { if (known.size > 200) known.clear(); known.set(key, readDll(file)); }
+  return known.get(key);
+}
+function readDll(file) {
   const buf = fs.readFileSync(file);
   const u16 = s => Buffer.from(s, 'utf16le');
   const key = buf.indexOf(u16('ProductName'));
@@ -379,7 +385,7 @@ async function serverStatus(address, fetchImpl = fetch) {
     const ping = Date.now() - started;
     const info = await json(`${base}/info.json`).catch(() => ({})), vars = info.vars || {};
     const list = await json(`${base}/players.json`).catch(() => []);
-    return { d: { ...d, players: list }, vars, ping, icon: logoOf(info.icon) };
+    return { d: { ...d, players: list, resources: info.resources }, vars, ping, icon: logoOf(info.icon) };
   };
   const fromList = async () => {
     const d = (await json(`https://frontend.cfx-services.net/api/servers/single/${a.target}`)).Data;
@@ -400,7 +406,9 @@ async function serverStatus(address, fetchImpl = fetch) {
       max: Number(d.sv_maxclients || vars.sv_maxClients) || 0,
       pure: Number(vars.sv_pureLevel) || 0,
       ping, icon: cfxImage(vars.icon_url) || icon, banner: cfxImage(vars.banner_detail), discord: discordLink(vars.discord_link),
-      names: realNames(d.players)
+      names: realNames(d.players),
+      build: /^\d{3,6}$/.test(vars.sv_enforceGameBuild || '') ? vars.sv_enforceGameBuild : null, lang: String(vars.locale || '').slice(0, 5),
+      resources: (Array.isArray(d.resources) ? d.resources : []).filter(x => typeof x === 'string').slice(0, 3000)
     };
   } catch {
     // Beaucoup de serveurs masquent leur statut : ça ne veut pas dire qu'ils sont éteints.
