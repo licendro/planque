@@ -22,13 +22,13 @@ class F { static void Main(string[] a) {
 } }`);
   execFileSync(path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), ['/nologo', '/r:System.Management.dll', `/out:${path.join(root, 'FiveM.exe')}`, source]);
   write(app('CitizenFX.ini'), '[Game]\r\n'); write(app('mods/a.rpf'), 'a'); write(app('mods/b.rpf'), 'b');
-  const gfx = path.join(roaming, 'CitizenFX', 'gta5_settings.xml'), id = '11111111-1111-4111-8111-111111111111';
+  const gfx = path.join(roaming, 'CitizenFX', 'gta5_settings.xml'), id = '11111111-1111-4111-8111-111111111111', id2 = '22222222-2222-4222-8222-222222222222';
   write(gfx, '<S><LodScale value="1.000000" /></S>');
   const saved = path.join(roaming, 'Orion', 'orion.json');
   // Les données sont encore sous l'ancien nom : Orion doit les reprendre tout seul.
   write(path.join(roaming, 'Planque', 'planque.json'), JSON.stringify({
-    root, configs: [{ id: 'c', name: 'Test', mods: ['mods/a.rpf'] }], pseudos: [{ id: 'p', name: 'Grognard' }],
-    servers: [{ id, name: 'Essai', address: '127.0.0.1:30120', configId: 'c', pseudoId: 'p', gfx: 'fps' }]
+    root, configs: [{ id: 'c', name: 'Test', mods: ['mods/a.rpf'] }, { id: 'o', name: 'FiveM d\'origine', mods: [], reshade: false, enb: false }], pseudos: [{ id: 'p', name: 'Grognard' }],
+    servers: [{ id, name: 'Essai', address: '127.0.0.1:30120', configId: 'c', pseudoId: 'p', gfx: 'fps' }, { id: id2, name: 'Origine', address: '127.0.0.1:30121', configId: 'o' }]
   }));
   const exe = path.join(dir, 'Orion.exe');
   fs.copyFileSync(path.join(__dirname, '..', 'dist', 'Orion.exe'), exe);
@@ -42,6 +42,14 @@ class F { static void Main(string[] a) {
   await until('FiveM démarré', () => fs.existsSync(seen) && fs.readFileSync(seen, 'utf8').includes('|'));
   console.log('ok : ouvert par', fs.readFileSync(seen, 'utf8'));
   assert.match(fs.readFileSync(seen, 'utf8'), /^explorer\|fivem:\/\/connect\/127\.0\.0\.1:30120$/i);
+  // « FiveM d'origine », demandé par un raccourci alors qu'Orion est déjà ouvert : les mods du joueur reviennent.
+  fs.rmSync(seen);
+  spawn(exe, [`--serveur=${id2}`], { detached: true, stdio: 'ignore' }).unref();
+  await until('FiveM d\'origine ouvert', () => fs.existsSync(seen) && fs.readFileSync(seen, 'utf8').includes('30121'));
+  assert.match(fs.readFileSync(seen, 'utf8'), /^explorer\|/i);
+  assert.deepEqual(fs.readdirSync(app('mods')).sort(), ['a.rpf', 'b.rpf']);
+  assert.match(fs.readFileSync(gfx, 'utf8'), /1\.000000/);
+  console.log('ok : mods du joueur et graphismes revenus');
   // Mise à jour : l'exe est verrouillé tant qu'il tourne, puis remplacé et rouvert une fois fermé.
   const running = () => execFileSync('tasklist', ['/FI', 'IMAGENAME eq Orion.exe', '/NH']).toString().includes('Orion.exe');
   const stop = () => { try { execFileSync('taskkill', ['/F', '/T', '/IM', 'Orion.exe'], { stdio: 'ignore' }); } catch { /* déjà fermé */ } };
