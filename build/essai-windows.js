@@ -10,9 +10,17 @@ const until = async (what, fn) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'essai-')), root = path.join(dir, 'local', 'FiveM'), roaming = process.env.APPDATA;
   const write = (p, d) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, d); };
   const app = p => path.join(root, 'FiveM.app', p);
-  // Le faux FiveM est une copie de ping.exe : il démarre, refuse l'adresse et se ferme.
+  // Le faux FiveM note l'adresse reçue et le programme qui l'a ouvert.
   fs.mkdirSync(root, { recursive: true });
-  fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'ping.exe'), path.join(root, 'FiveM.exe'));
+  const seen = path.join(dir, 'vu.txt'), source = path.join(dir, 'faux.cs');
+  fs.writeFileSync(source, `using System; using System.IO; using System.Diagnostics; using System.Management;
+class F { static void Main(string[] a) {
+  string parent = "?";
+  foreach (var o in new ManagementObjectSearcher("SELECT ParentProcessId FROM Win32_Process WHERE ProcessId=" + Process.GetCurrentProcess().Id).Get())
+    try { parent = Process.GetProcessById(Convert.ToInt32(o["ParentProcessId"])).ProcessName; } catch { parent = "fermé"; }
+  File.WriteAllText(@"${seen}", parent + "|" + string.Join(" ", a));
+} }`);
+  execFileSync(path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), ['/nologo', '/r:System.Management.dll', `/out:${path.join(root, 'FiveM.exe')}`, source]);
   write(app('CitizenFX.ini'), '[Game]\r\n'); write(app('mods/a.rpf'), 'a'); write(app('mods/b.rpf'), 'b');
   const gfx = path.join(roaming, 'CitizenFX', 'gta5_settings.xml'), id = '11111111-1111-4111-8111-111111111111';
   write(gfx, '<S><LodScale value="1.000000" /></S>');
@@ -31,6 +39,9 @@ const until = async (what, fn) => {
   assert.match(fs.readFileSync(path.join(roaming, 'CitizenFX', 'fivem.cfg'), 'utf8'), /"Grognard"/);
   assert.match(fs.readFileSync(gfx, 'utf8'), /0\.400000/);
   console.log('ok : mods, pseudo et graphismes');
+  await until('FiveM démarré', () => fs.existsSync(seen) && fs.readFileSync(seen, 'utf8').includes('|'));
+  console.log('ok : ouvert par', fs.readFileSync(seen, 'utf8'));
+  assert.match(fs.readFileSync(seen, 'utf8'), /^explorer\|fivem:\/\/connect\/127\.0\.0\.1:30120$/i);
   // Mise à jour : l'exe est verrouillé tant qu'il tourne, puis remplacé et rouvert une fois fermé.
   const running = () => execFileSync('tasklist', ['/FI', 'IMAGENAME eq Orion.exe', '/NH']).toString().includes('Orion.exe');
   const stop = () => { try { execFileSync('taskkill', ['/F', '/T', '/IM', 'Orion.exe'], { stdio: 'ignore' }); } catch { /* déjà fermé */ } };

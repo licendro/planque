@@ -1,1 +1,1 @@
-Planque devient Orion : planète 3D avec les villes de GTA, et packs graphiques complets (ENB, ReShade, textures, visuels) à changer selon le serveur.
+Corrige l'erreur « This application should be launched directly from the shell » au lancement de FiveM.

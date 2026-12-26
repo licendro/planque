@@ -298,6 +298,23 @@ function applyGraphics(server) {
   return warnings;
 }
 
+// FiveM refuse d'être démarré par un autre programme (« launched directly from the shell ») :
+// l'Explorateur ouvre donc un raccourci, exactement comme un double-clic.
+function openFiveM(root, url) {
+  const exe = path.join(root, 'FiveM.exe');
+  let command = [exe, [url]];
+  if (process.platform === 'win32') {
+    const link = path.join(app.getPath('userData'), 'FiveM.lnk');
+    if (!fs.existsSync(exe) || !shell.writeShortcutLink(link, { target: exe, args: `"${url}"`, cwd: root })) throw new Error('Impossible de démarrer FiveM.exe.');
+    command = [path.join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe'), [link]];
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(...command, { cwd: root, detached: true, stdio: 'ignore' });
+    child.once('error', () => reject(new Error('Impossible de démarrer FiveM.exe.')));
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
+}
+
 async function launch(serverId, { force = false, retries = 0, hunt = false } = {}) {
   const root = needRoot();
   const server = data.servers.find(s => s.id === serverId);
@@ -322,11 +339,7 @@ async function launch(serverId, { force = false, retries = 0, hunt = false } = {
     const err = await shell.openPath(server.companion);
     if (err) warnings.push(`${path.basename(server.companion)} ne s'est pas ouvert.`);
   }
-  await new Promise((resolve, reject) => {
-    const child = spawn(path.join(root, 'FiveM.exe'), [url], { cwd: root, detached: true, stdio: 'ignore' });
-    child.once('error', () => reject(new Error('Impossible de démarrer FiveM.exe.')));
-    child.once('spawn', () => { child.unref(); resolve(); });
-  });
+  await openFiveM(root, url);
   const start = Date.now();
   server.lastPlayed = start;
   session = { serverId, start, last: start, misses: 0, seen: false, retries, hunt };
