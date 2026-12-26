@@ -88,7 +88,7 @@ test('mise à jour : version, empreinte, origine, remplacement', async () => {
 });
 
 test('discord : poignée de main puis activité', async () => {
-  const sock = path.join(tmp(), 's'), got = [];
+  const sock = process.platform === 'win32' ? `\\\\?\\pipe\\planque-test-${process.pid}` : path.join(tmp(), 's'), got = [];
   const srv = net.createServer(c => c.on('data', b => { got.push(JSON.parse(b.subarray(8))); c.write('ok'); }));
   await new Promise(r => srv.listen(sock, r));
   const d = new t.Discord(() => sock);
